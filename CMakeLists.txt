@@ -78,6 +78,10 @@ set(TBB_BUILD_TESTS OFF CACHE BOOL " " FORCE)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/ext/tbb ext_build/tbb)
 set_property(TARGET tbb_static tbb_def_files PROPERTY FOLDER "dependencies")
 
+# Find zlib
+find_package(ZLIB REQUIRED)
+include_directories(${ZLIB_INCLUDE_DIRS})
+
 # Compile instant meshes with various compiler warnings turned on
 if(MSVC)
   if(CMAKE_CXX_FLAGS MATCHES "/W[0-4]")
@@ -169,11 +173,16 @@ add_executable(InstantMeshes MACOSX_BUNDLE
   src/smoothcurve.h src/smoothcurve.cpp
   src/cleanup.h src/cleanup.cpp
   src/dedge.h src/dedge.cpp
+  src/deep_optimization.h src/deep_optimization.cpp
+  src/collaborative_editing.h src/collaborative_editing.cpp
+  src/physical_constraints.h src/physical_constraints.cpp
+  src/pointcloud_segmentation.h src/pointcloud_segmentation.cpp
+  src/reverse_optimization.h src/reverse_optimization.cpp
   ext/rply/rply.c
   ${EXTRA_SOURCE})
 
 add_definitions(${NANOGUI_EXTRA_DEFS})
-target_link_libraries(InstantMeshes tbb_static nanogui ${NANOGUI_EXTRA_LIBS})
+target_link_libraries(InstantMeshes tbb_static nanogui ${NANOGUI_EXTRA_LIBS} ${ZLIB_LIBRARIES})
 
 set_target_properties(InstantMeshes PROPERTIES OUTPUT_NAME "Instant Meshes")
 
