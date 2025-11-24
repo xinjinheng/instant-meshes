@@ -15,9 +15,129 @@
 
 #include "field.h"
 #include "serializer.h"
+#include "common.h"
 
 static const Float sqrt_3_over_4 = 0.866025403784439f;
 static const uint32_t INVALID = (uint32_t) -1;
+
+/* Input data validation functions */
+
+bool validate_orientation_input(
+    const MultiResolutionHierarchy &mRes, int level, bool extrinsic, int rosy) {
+    bool valid = true;
+    
+    // 检查层级是否有效
+    if (level < 0 || level >= (int) mRes.levels.size()) {
+        Log::error("Invalid level %d for orientation optimization (must be between 0 and %d)", level, (int) mRes.levels.size() - 1);
+        valid = false;
+    }
+    
+    // 检查rosy值是否有效
+    if (rosy != 2 && rosy != 4 && rosy != 6) {
+        Log::error("Invalid rosy value %d for orientation optimization (must be 2, 4, or 6)", rosy);
+        valid = false;
+    }
+    
+    // 检查网格数据是否有效
+    const MultiResolutionHierarchy::Level &l = mRes.levels[level];
+    if (l.nVertices == 0) {
+        Log::error("No vertices found in level %d for orientation optimization", level);
+        valid = false;
+    }
+    if (l.nFaces == 0) {
+        Log::error("No faces found in level %d for orientation optimization", level);
+        valid = false;
+    }
+    
+    // 检查顶点位置是否数值稳定
+    for (uint32_t i = 0; i < l.nVertices; ++i) {
+        if (!isNumericallyStable(l.P.col(i).sum())) {
+            Log::warn("Numerically unstable vertex position at index %d in level %d for orientation optimization", i, level);
+            valid = false;
+        }
+    }
+    
+    // 检查法向量是否数值稳定且归一化
+    for (uint32_t i = 0; i < l.nVertices; ++i) {
+        if (!isNumericallyStable(l.N.col(i).sum())) {
+            Log::warn("Numerically unstable normal at index %d in level %d for orientation optimization", i, level);
+            valid = false;
+        }
+        if (std::abs(l.N.col(i).norm() - 1.0f) > 1e-3f) {
+            Log::warn("Non-normalized normal at index %d in level %d for orientation optimization (norm: %f)", i, level, l.N.col(i).norm());
+            valid = false;
+        }
+    }
+    
+    return valid;
+}
+
+bool validate_position_input(
+    const MultiResolutionHierarchy &mRes, int level, bool extrinsic, int posy) {
+    bool valid = true;
+    
+    // 检查层级是否有效
+    if (level < 0 || level >= (int) mRes.levels.size()) {
+        Log::error("Invalid level %d for position optimization (must be between 0 and %d)", level, (int) mRes.levels.size() - 1);
+        valid = false;
+    }
+    
+    // 检查posy值是否有效
+    if (posy != 1 && posy != 3 && posy != 4) {
+        Log::error("Invalid posy value %d for position optimization (must be 1, 3, or 4)", posy);
+        valid = false;
+    }
+    
+    // 检查网格数据是否有效
+    const MultiResolutionHierarchy::Level &l = mRes.levels[level];
+    if (l.nVertices == 0) {
+        Log::error("No vertices found in level %d for position optimization", level);
+        valid = false;
+    }
+    if (l.nFaces == 0) {
+        Log::error("No faces found in level %d for position optimization", level);
+        valid = false;
+    }
+    
+    // 检查顶点位置是否数值稳定
+    for (uint32_t i = 0; i < l.nVertices; ++i) {
+        if (!isNumericallyStable(l.P.col(i).sum())) {
+            Log::warn("Numerically unstable vertex position at index %d in level %d for position optimization", i, level);
+            valid = false;
+        }
+    }
+    
+    // 检查法向量是否数值稳定且归一化
+    for (uint32_t i = 0; i < l.nVertices; ++i) {
+        if (!isNumericallyStable(l.N.col(i).sum())) {
+            Log::warn("Numerically unstable normal at index %d in level %d for position optimization", i, level);
+            valid = false;
+        }
+        if (std::abs(l.N.col(i).norm() - 1.0f) > 1e-3f) {
+            Log::warn("Non-normalized normal at index %d in level %d for position optimization (norm: %f)", i, level, l.N.col(i).norm());
+            valid = false;
+        }
+    }
+    
+    // 检查方向场是否存在且数值稳定
+    if (l.O.cols() == 0) {
+        Log::error("No orientation field found in level %d for position optimization", level);
+        valid = false;
+    } else {
+        for (uint32_t i = 0; i < l.nVertices; ++i) {
+            if (!isNumericallyStable(l.O.col(i).sum())) {
+                Log::warn("Numerically unstable orientation field at index %d in level %d for position optimization", i, level);
+                valid = false;
+            }
+            if (std::abs(l.O.col(i).norm() - 1.0f) > 1e-3f) {
+                Log::warn("Non-normalized orientation field at index %d in level %d for position optimization (norm: %f)", i, level, l.O.col(i).norm());
+                valid = false;
+            }
+        }
+    }
+    
+    return valid;
+}
 
 Vector3f rotate180(const Vector3f &q, const Vector3f &/* unused */) {
     return -q;
@@ -666,7 +786,7 @@ optimize_orientations_impl(MultiResolutionHierarchy &mRes, int level,
                     Float norm = sum.norm();
                     if (norm > RCPOVERFLOW)
                         sum /= norm;
-                }
+                    }
             }
 
             if (weight_sum > 0)
@@ -753,6 +873,10 @@ static inline Float error_orientations_impl(const MultiResolutionHierarchy &mRes
 Float optimize_orientations(MultiResolutionHierarchy &mRes, int level,
                             bool extrinsic, int rosy,
                             const std::function<void(uint32_t)> &progress) {
+    // 输入数据校验
+    if (!validate_orientation_input(mRes, level, extrinsic, rosy)) {
+        throw InputValidationException("Invalid input data for orientation optimization");
+    }
     if (rosy == 2) {
         if (extrinsic)
             return optimize_orientations_impl(mRes, level, compat_orientation_extrinsic_2, rotate180_by, progress);
@@ -1063,6 +1187,10 @@ static inline Float error_positions_impl(const MultiResolutionHierarchy &mRes,
 Float optimize_positions(MultiResolutionHierarchy &mRes, int level,
                          bool extrinsic, int posy,
                          const std::function<void(uint32_t)> &progress) {
+    // 输入数据校验
+    if (!validate_position_input(mRes, level, extrinsic, posy)) {
+        throw InputValidationException("Invalid input data for position optimization");
+    }
     if (posy == 3) {
         if (extrinsic)
             return optimize_positions_impl(mRes, level, compat_position_extrinsic_3, position_round_3, progress);
@@ -1459,7 +1587,8 @@ Optimizer::Optimizer(MultiResolutionHierarchy &mRes, bool interactive)
     : mRes(mRes), mRunning(true), mOptimizeOrientations(false),
       mOptimizePositions(false), mLevel(-1), mLevelIterations(0),
       mHierarchical(false), mRoSy(-1), mPoSy(-1), mExtrinsic(true),
-      mInteractive(interactive), mLastUpdate(0.0f), mProgress(1.f) {
+      mInteractive(interactive), mLastUpdate(0.0f), mProgress(1.f),
+      mErrorMsg("") {
     mThread = std::thread(&Optimizer::run, this);
 }
 
@@ -1475,6 +1604,7 @@ void Optimizer::save(Serializer &state) {
     state.set("posy", mPoSy);
     state.set("lastUpdate", mLastUpdate);
     state.set("level", mLevel);
+    state.set("errorMsg", mErrorMsg);
 }
 
 void Optimizer::load(const Serializer &state) {
@@ -1489,6 +1619,7 @@ void Optimizer::load(const Serializer &state) {
     state.get("posy", mPoSy);
     state.get("lastUpdate", mLastUpdate);
     state.get("level", mLevel);
+    state.get("errorMsg", mErrorMsg);
 }
 
 void Optimizer::optimizeOrientations(int level) {
@@ -1550,44 +1681,45 @@ void Optimizer::run() {
     };
 
     while (true) {
-        std::lock_guard<ordered_lock> lock(mRes.mutex());
-        while (mRunning && (mRes.levels() == 0 || (!mOptimizePositions && !mOptimizeOrientations)))
-            mCond.wait(mRes.mutex());
+        try {
+            std::lock_guard<ordered_lock> lock(mRes.mutex());
+            while (mRunning && (mRes.levels() == 0 || (!mOptimizePositions && !mOptimizeOrientations)))
+                mCond.wait(mRes.mutex());
 
-        if (!mRunning)
-            break;
-        int level = mLevel;
-        if (mLevelIterations++ == 0 && mHierarchical && level == mRes.levels() - 1)
-            operations = 0;
+            if (!mRunning)
+                break;
+            int level = mLevel;
+            if (mLevelIterations++ == 0 && mHierarchical && level == mRes.levels() - 1)
+                operations = 0;
 
-        bool lastIterationAtLevel = mHierarchical &&
-                                    mLevelIterations >= levelIterations;
+            bool lastIterationAtLevel = mHierarchical &&
+                                        mLevelIterations >= levelIterations;
 
-        bool updateView = (mInteractive && mTimer.value() > 500) || !mHierarchical;
+            bool updateView = (mInteractive && mTimer.value() > 500) || !mHierarchical;
 #ifdef VISUALIZE_ERROR
-        updateView = true;
+            updateView = true;
 #endif
 
-        Timer<> timer;
+            Timer<> timer;
 
-        if (mOptimizeOrientations) {
-            optimize_orientations(mRes, level, mExtrinsic, mRoSy, progress);
+            if (mOptimizeOrientations) {
+                optimize_orientations(mRes, level, mExtrinsic, mRoSy, progress);
 
-            if (level > 0 && (lastIterationAtLevel || updateView)) {
-                int targetLevel = updateView ? 0 : (level - 1);
+                if (level > 0 && (lastIterationAtLevel || updateView)) {
+                    int targetLevel = updateView ? 0 : (level - 1);
 
-                for (int i=level-1; i>=targetLevel; --i) {
-                    const MatrixXf &srcField = mRes.Q(i + 1);
-                    const MatrixXu &toUpper = mRes.toUpper(i);
-                    MatrixXf &destField = mRes.Q(i);
-                    const MatrixXf &N = mRes.N(i);
-                    tbb::parallel_for(0u, (uint32_t) srcField.cols(), [&](uint32_t j) {
-                        for (int k = 0; k<2; ++k) {
-                            uint32_t dest = toUpper(k, j);
-                            if (dest == INVALID)
-                                continue;
-                            Vector3f q = srcField.col(j), n = N.col(dest);
-                            destField.col(dest) = q - n * n.dot(q);
+                    for (int i=level-1; i>=targetLevel; --i) {
+                        const MatrixXf &srcField = mRes.Q(i + 1);
+                        const MatrixXu &toUpper = mRes.toUpper(i);
+                        MatrixXf &destField = mRes.Q(i);
+                        const MatrixXf &N = mRes.N(i);
+                        tbb::parallel_for(0u, (uint32_t) srcField.cols(), [&](uint32_t j) {
+                            for (int k = 0; k<2; ++k) {
+                                uint32_t dest = toUpper(k, j);
+                                if (dest == INVALID)
+                                    continue;
+                                Vector3f q = srcField.col(j), n = N.col(dest);
+                                destField.col(dest) = q - n * n.dot(q);
                         }
                     });
                 }
@@ -1688,6 +1820,17 @@ void Optimizer::run() {
         }
         if (updateView)
             mTimer.reset();
+        } catch (const InputValidationException &e) {
+            mErrorMsg = e.what();
+            mRunning = false;
+            mProgress = 0.f;
+            break;
+        } catch (const std::exception &e) {
+            mErrorMsg = e.what();
+            mRunning = false;
+            mProgress = 0.f;
+            break;
+        }
     }
 }
 

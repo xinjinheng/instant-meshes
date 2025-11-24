@@ -30,6 +30,13 @@
 #include <mutex>
 #include <thread>
 #include <algorithm>
+#include <memory>
+#include <stdexcept>
+#include <sstream>
+#include <fstream>
+#include <ctime>
+#include <stacktrace>
+#include <filesystem>
 
 #define PARALLELIZE
 #define SINGLE_PRECISION
@@ -71,6 +78,91 @@ using std::cerr;
 using std::endl;
 using namespace std::placeholders;
 
+/* Exception classes */
+class NullPointerException : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+class ResourceLoadException : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+class NetworkException : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+class ParallelExecutionException : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+class InvalidInputException : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+/* SafePtr template class for automatic null value checking */
+template <typename T>
+class SafePtr {
+public:
+    SafePtr() : m_ptr(nullptr) {}
+    SafePtr(T* ptr) : m_ptr(ptr) {}
+    SafePtr(std::unique_ptr<T>&& ptr) : m_ptr(ptr.release()) {}
+    SafePtr(const SafePtr& other) = delete;
+    SafePtr(SafePtr&& other) noexcept : m_ptr(other.m_ptr) {
+        other.m_ptr = nullptr;
+    }
+    
+    ~SafePtr() {
+        delete m_ptr;
+    }
+    
+    SafePtr& operator=(const SafePtr& other) = delete;
+    SafePtr& operator=(SafePtr&& other) noexcept {
+        if (this != &other) {
+            delete m_ptr;
+            m_ptr = other.m_ptr;
+            other.m_ptr = nullptr;
+        }
+        return *this;
+    }
+    
+    T& operator*() const {
+        checkNull();
+        return *m_ptr;
+    }
+    
+    T* operator->() const {
+        checkNull();
+        return m_ptr;
+    }
+    
+    T* get() const {
+        return m_ptr;
+    }
+    
+    explicit operator bool() const {
+        return m_ptr != nullptr;
+    }
+    
+    void reset(T* ptr = nullptr) {
+        delete m_ptr;
+        m_ptr = ptr;
+    }
+    
+private:
+    void checkNull() const {
+        if (!m_ptr) {
+            throw NullPointerException("SafePtr: Attempt to access null pointer");
+        }
+    }
+    
+    T* m_ptr;
+};
+
 /* A callback to inform the GUI about progress of an operation */
 typedef std::function<void(const std::string &, Float)> ProgressCallback;
 
@@ -89,6 +181,132 @@ typedef std::function<void(const std::string &, Float)> ProgressCallback;
         } \
     }
 
+/* Log levels */
+enum class LogLevel {
+    DEBUG,
+    INFO,
+    WARN,
+    ERROR
+};
+
+/* Log class for multi-level logging with stack tracing */
+class Log {
+public:
+    static void initialize(const std::string& logFile = "") {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (logFile.empty()) {
+            m_logFile = "instant_meshes.log";
+        } else {
+            m_logFile = logFile;
+        }
+    }
+    
+    template <typename... Args>
+    static void debug(const std::string& format, Args&&... args) {
+        log(LogLevel::DEBUG, format, std::forward<Args>(args)...);
+    }
+    
+    template <typename... Args>
+    static void info(const std::string& format, Args&&... args) {
+        log(LogLevel::INFO, format, std::forward<Args>(args)...);
+    }
+    
+    template <typename... Args>
+    static void warn(const std::string& format, Args&&... args) {
+        log(LogLevel::WARN, format, std::forward<Args>(args)...);
+    }
+    
+    template <typename... Args>
+    static void error(const std::string& format, Args&&... args) {
+        log(LogLevel::ERROR, format, std::forward<Args>(args)...);
+    }
+    
+    static void setLogLevel(LogLevel level) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_logLevel = level;
+    }
+    
+private:
+    static std::string formatLogMessage(LogLevel level, const std::string& message) {
+        auto now = std::chrono::system_clock::now();
+        std::time_t now_time = std::chrono::system_clock::to_time_t(now);
+        std::tm now_tm;
+        localtime_s(&now_tm, &now_time);
+        
+        char time_buffer[20];
+        std::strftime(time_buffer, sizeof(time_buffer), "%Y-%m-%d %H:%M:%S", &now_tm);
+        
+        const char* level_str;
+        switch (level) {
+            case LogLevel::DEBUG: level_str = "DEBUG";
+                break;
+            case LogLevel::INFO: level_str = "INFO";
+                break;
+            case LogLevel::WARN: level_str = "WARN";
+                break;
+            case LogLevel::ERROR: level_str = "ERROR";
+                break;
+        }
+        
+        return std::string(time_buffer) + " [" + level_str + "]: " + message;
+    }
+    
+    static std::string getStackTrace() {
+        std::ostringstream oss;
+        oss << "Stack trace:" << std::endl;
+        
+        auto trace = std::stacktrace::current();
+        for (size_t i = 1; i < trace.size(); ++i) {
+            oss << "  " << trace[i].source_file() << ":" << trace[i].source_line() << " - " << trace[i].description() << std::endl;
+        }
+        
+        return oss.str();
+    }
+    
+    template <typename... Args>
+    static void log(LogLevel level, const std::string& format, Args&&... args) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        
+        if (level < m_logLevel) {
+            return;
+        }
+        
+        char buffer[1024];
+        std::snprintf(buffer, sizeof(buffer), format.c_str(), std::forward<Args>(args)...);
+        
+        std::string message = formatLogMessage(level, buffer);
+        
+        // Print to console
+        if (level == LogLevel::ERROR) {
+            std::cerr << message << std::endl;
+        } else {
+            std::cout << message << std::endl;
+        }
+        
+        // Write to log file
+        std::ofstream ofs(m_logFile, std::ios_base::app);
+        if (ofs.is_open()) {
+            ofs << message << std::endl;
+            
+            // Add stack trace for ERROR level
+            if (level == LogLevel::ERROR) {
+                ofs << getStackTrace() << std::endl;
+            }
+            
+            ofs.close();
+        }
+    }
+    
+    static std::string m_logFile;
+    static LogLevel m_logLevel;
+    static std::mutex m_mutex;
+};
+
+/* Initialize static members */
+inline std::string Log::m_logFile = "instant_meshes.log";
+inline LogLevel Log::m_logLevel = LogLevel::INFO;
+inline std::mutex Log::m_mutex;
+
 
 #if defined(_WIN32)
 #define RCPOVERFLOW_FLT   2.93873587705571876e-39f
@@ -103,6 +321,63 @@ typedef std::function<void(const std::string &, Float)> ProgressCallback;
 #else
 #define RCPOVERFLOW RCPOVERFLOW_DBL
 #endif
+
+/* Numerical stability utilities */
+inline bool isNumericallyStable(Float value) {
+    return !std::isnan(value) && !std::isinf(value);
+}
+
+inline Float safeDivide(Float numerator, Float denominator, Float fallback = 0.0f) {
+    if (std::abs(denominator) < std::numeric_limits<Float>::epsilon()) {
+        Log::warn("safeDivide: Division by zero or near-zero value. Numerator: %f, Denominator: %f", numerator, denominator);
+        return fallback;
+    }
+    Float result = numerator / denominator;
+    if (!isNumericallyStable(result)) {
+        Log::warn("safeDivide: Result is NaN or infinity. Numerator: %f, Denominator: %f", numerator, denominator);
+        return fallback;
+    }
+    return result;
+}
+
+inline Float safeSqrt(Float value, Float fallback = 0.0f) {
+    if (value < 0.0f) {
+        Log::warn("safeSqrt: Attempt to compute square root of negative value: %f", value);
+        return fallback;
+    }
+    Float result = std::sqrt(value);
+    if (!isNumericallyStable(result)) {
+        Log::warn("safeSqrt: Result is NaN or infinity for value: %f", value);
+        return fallback;
+    }
+    return result;
+}
+
+inline Float safeExp(Float value, Float fallback = std::numeric_limits<Float>::max()) {
+    if (value > std::log(std::numeric_limits<Float>::max())) {
+        Log::warn("safeExp: Exponent too large, would overflow: %f", value);
+        return fallback;
+    }
+    Float result = std::exp(value);
+    if (!isNumericallyStable(result)) {
+        Log::warn("safeExp: Result is NaN or infinity for value: %f", value);
+        return fallback;
+    }
+    return result;
+}
+
+inline Float safeLog(Float value, Float fallback = -std::numeric_limits<Float>::max()) {
+    if (value <= 0.0f) {
+        Log::warn("safeLog: Attempt to compute logarithm of non-positive value: %f", value);
+        return fallback;
+    }
+    Float result = std::log(value);
+    if (!isNumericallyStable(result)) {
+        Log::warn("safeLog: Result is NaN or infinity for value: %f", value);
+        return fallback;
+    }
+    return result;
+}
 
 template <typename TimeT = std::chrono::milliseconds> class Timer {
 public:
