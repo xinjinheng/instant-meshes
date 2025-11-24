@@ -23,6 +23,7 @@
 #include <unordered_set>
 #include <tuple>
 #include <set>
+#include <future>
 
 typedef std::pair<uint32_t, uint32_t> Edge;
 
@@ -294,18 +295,42 @@ extract_graph(const MultiResolutionHierarchy &mRes, bool extrinsic, int rosy, in
                 }
             };
 
-            if (!deterministic)
-                tbb::parallel_for(range, map);
-            else
-                map(range);
+            try {
+                if (!deterministic)
+                    tbb::parallel_for(range, map);
+                else
+                    map(range);
+            } catch (const tbb::captured_exception& e) {
+                Log::error("Parallel execution error: %s", e.what());
+                throw ParallelExecutionException("Failed to process graph extraction in parallel");
+            } catch (const std::exception& e) {
+                Log::error("Execution error: %s", e.what());
+                throw ParallelExecutionException("Failed to process graph extraction");
+            }
 
+            // Data consistency check
+            bool dataConsistent = true;
             for (uint32_t i=0; i<nVertices; ++i) {
                 if (cluster_weight[i] == 0) {
-                    cout << "Warning: vertex " << i << " did not receive any contributions!" << endl;
+                    Log::warn("Vertex %d did not receive any contributions!", i);
+                    dataConsistent = false;
+                    continue;
+                }
+                if (!isNumericallyStable(O_new.col(i).sum()) || !isNumericallyStable(N_new.col(i).sum())) {
+                    Log::warn("Numerically unstable data for vertex %d", i);
+                    dataConsistent = false;
                     continue;
                 }
                 O_new.col(i) /= cluster_weight[i];
                 N_new.col(i).normalize();
+                if (!isNumericallyStable(O_new.col(i).sum()) || !isNumericallyStable(N_new.col(i).sum())) {
+                    Log::warn("Numerically unstable data after normalization for vertex %d", i);
+                    dataConsistent = false;
+                }
+            }
+            
+            if (!dataConsistent) {
+                Log::warn("Data consistency issues detected during graph extraction");
             }
 
             cout << "done. (took " << timeString(timer.reset()) << ")" << endl;

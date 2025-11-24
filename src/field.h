@@ -139,6 +139,14 @@ extern Float optimize_positions(
     MultiResolutionHierarchy &mRes, int level, bool extrinsic, int posy,
     const std::function<void(uint32_t)> &progress);
 
+/* Input data validation functions */
+
+extern bool validate_orientation_input(
+    const MultiResolutionHierarchy &mRes, int level, bool extrinsic, int rosy);
+
+extern bool validate_position_input(
+    const MultiResolutionHierarchy &mRes, int level, bool extrinsic, int posy);
+
 /* Singularity computation */
 
 extern void compute_orientation_singularities(
@@ -193,6 +201,8 @@ public:
     const VectorXf &error() { return mError; }
 #endif
 
+    const std::string &errorMsg() const { return mErrorMsg; }
+
     void moveSingularity(const std::vector<uint32_t> &path, bool orientations) {
         std::lock_guard<ordered_lock> lock(mRes.mutex());
         mAttractorStrokes.push_back(std::make_pair(orientations, path));
@@ -215,6 +225,7 @@ protected:
     bool mInteractive;
     double mLastUpdate;
     Float mProgress;
+    std::string mErrorMsg;
 #ifdef VISUALIZE_ERROR
     VectorXf mError;
 #endif

@@ -21,6 +21,7 @@
 #include "normal.h"
 #include "extract.h"
 #include "bvh.h"
+#include "safeptr.h"
 
 void batch_process(const std::string &input, const std::string &output,
                    int rosy, int posy, Float scale, int face_count,
@@ -50,7 +51,7 @@ void batch_process(const std::string &input, const std::string &output,
     MatrixXf V, N;
     VectorXf A;
     std::set<uint32_t> crease_in, crease_out;
-    BVH *bvh = nullptr;
+    SafePtr<BVH> bvh;
     AdjacencyMatrix adj = nullptr;
 
     /* Load the input mesh */
@@ -62,11 +63,19 @@ void batch_process(const std::string &input, const std::string &output,
     MeshStats stats = compute_mesh_stats(F, V, deterministic);
 
     if (pointcloud) {
-        bvh = new BVH(&F, &V, &N, stats.mAABB);
-        bvh->build();
-        adj = generate_adjacency_matrix_pointcloud(V, N, bvh, stats, knn_points, deterministic);
-        A.resize(V.cols());
-        A.setConstant(1.0f);
+        try {
+            bvh.reset(new BVH(&F, &V, &N, stats.mAABB));
+            bvh->build();
+            adj = generate_adjacency_matrix_pointcloud(V, N, bvh.get(), stats, knn_points, deterministic);
+            A.resize(V.cols());
+            A.setConstant(1.0f);
+        } catch (const std::bad_alloc& e) {
+            Log::error("Failed to allocate memory for BVH: %s", e.what());
+            throw ResourceLoadException("Insufficient memory to process point cloud");
+        } catch (const std::exception& e) {
+            Log::error("Failed to initialize BVH: %s", e.what());
+            throw ResourceLoadException("Failed to process point cloud");
+        }
     }
 
     if (scale < 0 && vertex_count < 0 && face_count < 0) {
@@ -160,8 +169,16 @@ void batch_process(const std::string &input, const std::string &output,
     if (bvh) {
         bvh->setData(&mRes.F(), &mRes.V(), &mRes.N());
     } else if (smooth_iter > 0) {
-        bvh = new BVH(&mRes.F(), &mRes.V(), &mRes.N(), stats.mAABB);
-        bvh->build();
+        try {
+            bvh.reset(new BVH(&mRes.F(), &mRes.V(), &mRes.N(), stats.mAABB));
+            bvh->build();
+        } catch (const std::bad_alloc& e) {
+            Log::error("Failed to allocate memory for BVH: %s", e.what());
+            throw ResourceLoadException("Insufficient memory to create BVH for smoothing");
+        } catch (const std::exception& e) {
+            Log::error("Failed to initialize BVH for smoothing: %s", e.what());
+            throw ResourceLoadException("Failed to create BVH for smoothing");
+        }
     }
 
     cout << "Preprocessing is done. (total time excluding file I/O: "
@@ -177,6 +194,10 @@ void batch_process(const std::string &input, const std::string &output,
     optimizer.optimizeOrientations(-1);
     optimizer.notify();
     optimizer.wait();
+    if (!optimizer.errorMsg().empty()) {
+        cerr << "error: " << optimizer.errorMsg() << endl;
+        return -1;
+    }
     cout << "done. (took " << timeString(timer.reset()) << ")" << endl;
 
     std::map<uint32_t, uint32_t> sing;
@@ -189,6 +210,10 @@ void batch_process(const std::string &input, const std::string &output,
     optimizer.optimizePositions(-1);
     optimizer.notify();
     optimizer.wait();
+    if (!optimizer.errorMsg().empty()) {
+        cerr << "error: " << optimizer.errorMsg() << endl;
+        return -1;
+    }
     cout << "done. (took " << timeString(timer.reset()) << ")" << endl;
     
     //std::map<uint32_t, Vector2i> pos_sing;
@@ -209,6 +234,4 @@ void batch_process(const std::string &input, const std::string &output,
     cout << "Extraction is done. (total time: " << timeString(timer.reset()) << ")" << endl;
 
     write_mesh(output, F_extr, O_extr, MatrixXf(), Nf_extr);
-    if (bvh)
-        delete bvh;
 }

@@ -25,18 +25,36 @@ extern "C" {
 
 void load_mesh_or_pointcloud(const std::string &filename, MatrixXu &F, MatrixXf &V, MatrixXf &N,
               const ProgressCallback &progress) {
-    std::string extension;
-    if (filename.size() > 4)
-        extension = str_tolower(filename.substr(filename.size()-4));
+    try {
+        // Check if file exists
+        if (!std::filesystem::exists(filename)) {
+            throw ResourceLoadException("File not found: " + filename);
+        }
+        
+        // Check if we have read permission
+        if (!std::filesystem::is_regular_file(filename) || !(std::filesystem::status(filename).permissions() & std::filesystem::perms::owner_read)) {
+            throw ResourceLoadException("Cannot read file: " + filename);
+        }
+        
+        std::string extension;
+        if (filename.size() > 4)
+            extension = str_tolower(filename.substr(filename.size()-4));
 
-    if (extension == ".ply")
-        load_ply(filename, F, V, N, false, progress);
-    else if (extension == ".obj")
-        load_obj(filename, F, V, progress);
-    else if (extension == ".aln")
-        load_pointcloud(filename, V, N, progress);
-    else
-        throw std::runtime_error("load_mesh_or_pointcloud: Unknown file extension \"" + extension + "\" (.ply/.obj/.aln are supported)");
+        if (extension == ".ply")
+            load_ply(filename, F, V, N, false, progress);
+        else if (extension == ".obj")
+            load_obj(filename, F, V, progress);
+        else if (extension == ".aln")
+            load_pointcloud(filename, V, N, progress);
+        else
+            throw ResourceLoadException("Unknown file extension \"" + extension + "\" (.ply/.obj/.aln are supported)");
+    } catch (const std::filesystem::filesystem_error& e) {
+        Log::error("Filesystem error when loading %s: %s", filename.c_str(), e.what());
+        throw ResourceLoadException("Failed to load file: " + filename);
+    } catch (const std::exception& e) {
+        Log::error("Error when loading %s: %s", filename.c_str(), e.what());
+        throw;
+    }
 }
 
 void write_mesh(const std::string &filename, const MatrixXu &F,
@@ -57,19 +75,23 @@ void write_mesh(const std::string &filename, const MatrixXu &F,
 
 void load_ply(const std::string &filename, MatrixXu &F, MatrixXf &V,
               MatrixXf &N, bool pointcloud, const ProgressCallback &progress) {
-    auto message_cb = [](p_ply ply, const char *msg) { cerr << "rply: " << msg << endl; };
+    auto message_cb = [](p_ply ply, const char *msg) { 
+        Log::warn("rply: %s", msg); 
+    };
 
     Timer<> timer;
-    cout << "Loading \"" << filename << "\" .. ";
-    cout.flush();
+    Log::info("Loading PLY file: %s", filename.c_str());
 
     p_ply ply = ply_open(filename.c_str(), message_cb, 0, nullptr);
-    if (!ply)
-        throw std::runtime_error("Unable to open PLY file \"" + filename + "\"!");
+    if (!ply) {
+        Log::error("Unable to open PLY file: %s", filename.c_str());
+        throw ResourceLoadException("Failed to open PLY file: " + filename);
+    }
 
     if (!ply_read_header(ply)) {
         ply_close(ply);
-        throw std::runtime_error("Unable to open PLY header of \"" + filename + "\"!");
+        Log::error("Unable to read PLY header: %s", filename.c_str());
+        throw ResourceLoadException("Invalid PLY file format: " + filename);
     }
 
     p_ply_element element = nullptr;
