@@ -18,11 +18,75 @@
 #include "reorder.h"
 #include "bvh.h"
 #include "cleanup.h"
+#include "common.h"
 #include <tbb/concurrent_vector.h>
 #include <parallel_stable_sort.h>
 #include <unordered_set>
 #include <tuple>
 #include <set>
+
+// 数值稳定性检查工具函数
+inline bool is_valid_float(float f) {
+    return !std::isnan(f) && !std::isinf(f);
+}
+
+inline bool is_valid_float(double f) {
+    return !std::isnan(f) && !std::isinf(f);
+}
+
+inline float safe_divide(float numerator, float denominator, float fallback = 1.0f) {
+    if (std::abs(denominator) < 1e-12f) {
+        Log::warn("除以零警告: 使用 fallback 值 {}", fallback);
+        return fallback;
+    }
+    float result = numerator / denominator;
+    if (!is_valid_float(result)) {
+        Log::warn("除法结果无效: 使用 fallback 值 {}", fallback);
+        return fallback;
+    }
+    return result;
+}
+
+inline double safe_divide(double numerator, double denominator, double fallback = 1.0) {
+    if (std::abs(denominator) < 1e-12) {
+        Log::warn("除以零警告: 使用 fallback 值 {}", fallback);
+        return fallback;
+    }
+    double result = numerator / denominator;
+    if (!is_valid_float(result)) {
+        Log::warn("除法结果无效: 使用 fallback 值 {}", fallback);
+        return fallback;
+    }
+    return result;
+}
+
+inline Vector3f safe_normalize(const Vector3f& v, const Vector3f& fallback = Vector3f(0, 0, 1)) {
+    float norm = v.norm();
+    if (norm < 1e-12f) {
+        Log::warn("向量归一化警告: 零向量, 使用 fallback 向量");
+        return fallback;
+    }
+    Vector3f result = v / norm;
+    if (!is_valid_float(result.x()) || !is_valid_float(result.y()) || !is_valid_float(result.z())) {
+        Log::warn("归一化结果无效: 使用 fallback 向量");
+        return fallback;
+    }
+    return result;
+}
+
+inline Vector3d safe_normalize(const Vector3d& v, const Vector3d& fallback = Vector3d(0, 0, 1)) {
+    double norm = v.norm();
+    if (norm < 1e-12) {
+        Log::warn("向量归一化警告: 零向量, 使用 fallback 向量");
+        return fallback;
+    }
+    Vector3d result = v / norm;
+    if (!is_valid_float(result.x()) || !is_valid_float(result.y()) || !is_valid_float(result.z())) {
+        Log::warn("归一化结果无效: 使用 fallback 向量");
+        return fallback;
+    }
+    return result;
+}
 
 typedef std::pair<uint32_t, uint32_t> Edge;
 
@@ -36,7 +100,7 @@ extract_graph(const MultiResolutionHierarchy &mRes, bool extrinsic, int rosy, in
               bool remove_unnecessary_edges,
               bool snap_vertices) {
 
-    Float scale = mRes.scale(), inv_scale = 1 / scale;
+    Float scale = mRes.scale(), inv_scale = safe_divide(1.0f, scale, 1.0f);
 
     auto compat_orientation = rosy == 2 ? compat_orientation_extrinsic_2 :
         (rosy == 4 ? compat_orientation_extrinsic_4 : compat_orientation_extrinsic_6);
@@ -185,11 +249,45 @@ extract_graph(const MultiResolutionHierarchy &mRes, bool extrinsic, int rosy, in
         else
             tbb::parallel_sort(collapse_edge_vec.begin(), collapse_edge_vec.end(), WeightedEdgeComparator());
 
+        // 添加异常捕获包装器，防止单个任务崩溃导致整个程序终止
+        auto collapse_edges_wrapper = [&](const tbb::blocked_range<uint32_t> &range) {
+            try {
+                collapse_edges(range);
+            } catch (const std::exception &e) {
+                Log::error("collapse_edges", "Parallel task failed: %s", e.what());
+                throw;
+            } catch (...) {
+                Log::error("collapse_edges", "Parallel task failed with unknown exception");
+                throw;
+            }
+        };
+
         tbb::blocked_range<uint32_t> range2(0u, (uint32_t) collapse_edge_vec.size(), GRAIN_SIZE);
-        if (!deterministic)
-            tbb::parallel_for(range2, collapse_edges);
-        else
+        if (!deterministic) {
+            try {
+                tbb::parallel_for(range2, collapse_edges_wrapper);
+            } catch (const std::exception &e) {
+                Log::error("collapse_edges", "Parallel execution failed: %s", e.what());
+                throw;
+            }
+        } else {
             collapse_edges(range2);
+        }
+
+        // 添加中间结果校验步骤
+        uint32_t valid_vertices = 0;
+        for (uint32_t i = 0; i < adj_new.size(); ++i) {
+            if (!adj_new[i].empty()) {
+                valid_vertices++;
+            }
+        }
+
+        if (valid_vertices == 0) {
+            Log::error("collapse_edges", "All vertices were collapsed, resulting in empty mesh");
+            throw std::runtime_error("Mesh extraction failed: All vertices were collapsed");
+        }
+
+        Log::info("collapse_edges", "Edge collapsing completed successfully. Valid vertices: %u, Conflicts ignored: %u", valid_vertices, nConflicts);
         cout << "done. (ignored " << nConflicts << " conflicting edges, took " << timeString(timer.reset()) << ")" << endl;
 
         cout << "Step 3: Assigning vertices .. ";
@@ -301,7 +399,7 @@ extract_graph(const MultiResolutionHierarchy &mRes, bool extrinsic, int rosy, in
 
             for (uint32_t i=0; i<nVertices; ++i) {
                 if (cluster_weight[i] == 0) {
-                    cout << "Warning: vertex " << i << " did not receive any contributions!" << endl;
+                    Log::warn("extract_graph", "Vertex %u did not receive any contributions", i);
                     continue;
                 }
                 O_new.col(i) /= cluster_weight[i];
@@ -586,9 +684,16 @@ void extract_faces(std::vector<std::vector<TaggedLink> > &adj, MatrixXf &O,
                         Vector3f v0 = O.col(verts[(i+k)%verts.size()].first);
                         Vector3f v1 = O.col(verts[(i+k+1)%verts.size()].first);
                         Vector3f v2 = O.col(verts[(i+k+2)%verts.size()].first);
-                        Vector3f d0 = (v0-v1).normalized();
-                        Vector3f d1 = (v2-v1).normalized();
-                        Float angle = std::acos(d0.dot(d1)) * 180.0f/M_PI;
+                        Vector3f d0 = safe_normalize(v0-v1);
+                        Vector3f d1 = safe_normalize(v2-v1);
+                        Float dot_product = d0.dot(d1);
+                        // 确保点积在 [-1, 1] 范围内，避免acos返回NaN
+                        dot_product = std::max(-1.0f, std::min(1.0f, dot_product));
+                        Float angle = std::acos(dot_product) * 180.0f/M_PI;
+                        if (!is_valid_float(angle)) {
+                            Log::warn("角度计算无效: 使用默认值 {}", (posy == 4 ? 90.0f : 60.0f));
+                            angle = (posy == 4 ? 90.0f : 60.0f);
+                        }
                         score += std::abs(angle - (posy == 4 ? 90 : 60));
                     }
 
@@ -623,8 +728,8 @@ void extract_faces(std::vector<std::vector<TaggedLink> > &adj, MatrixXf &O,
                     O.conservativeResize(O.rows(), O.cols() * 2);
                     N.conservativeResize(O.rows(), O.cols());
                 }
-                O.col(idx_centroid) = centroid / verts.size();
-                N.col(idx_centroid) = centroid_normal.normalized();
+                O.col(idx_centroid) = centroid * safe_divide(1.0f, (float)verts.size(), 1.0f);
+                N.col(idx_centroid) = safe_normalize(centroid_normal);
 
                 for (uint32_t i=0; i<verts.size(); ++i) {
                     uint32_t idx = nF++;
@@ -775,7 +880,7 @@ void extract_faces(std::vector<std::vector<TaggedLink> > &adj, MatrixXf &O,
                 O.conservativeResize(O.rows(), O.cols() * 2);
                 N.conservativeResize(O.rows(), O.cols());
             }
-            O.col(idx_fc) = fc * 1.f/4.f;
+            O.col(idx_fc) = fc * 0.25f; // 使用乘法代替除法提高稳定性
             N.col(idx_fc) = fc_n.normalized();
 
             Vector4u idx_ecs = Vector4u::Constant(INVALID);
@@ -926,11 +1031,11 @@ void extract_faces(std::vector<std::vector<TaggedLink> > &adj, MatrixXf &O,
                                 avgNormal += N.col(j);
                             }
                             avgNormal += N.col(i);
-                            centroid /= adj_new[i].size();
+                            centroid *= safe_divide(1.0f, (float)adj_new[i].size(), 1.0f);
                             Matrix3f cov = Matrix3f::Zero();
                             for (auto j : adj_new[i])
                                 cov += (O.col(j)-centroid) * (O.col(j)-centroid).transpose();
-                            Vector3f n = cov.jacobiSvd(Eigen::ComputeFullU).matrixU().col(2).normalized();
+                            Vector3f n = safe_normalize(cov.jacobiSvd(Eigen::ComputeFullU).matrixU().col(2));
                             n *= signum(avgNormal.dot(n));
 
                             if (bvh && bvh->F()->size() > 0) {

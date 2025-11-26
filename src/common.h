@@ -30,10 +30,31 @@
 #include <mutex>
 #include <thread>
 #include <algorithm>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <sstream>
+#include <fstream>
+#include <cstdarg>
+#include <ctime>
+#include <type_traits>
+#include <exception>
+#include <utility>
+#include <functional>
+#include <csignal>
+#include <stacktrace>
+#include <optional>
 
 #define PARALLELIZE
 #define SINGLE_PRECISION
 #define GRAIN_SIZE 1024
+
+// Enable stack trace support
+#if defined(__cpp_lib_stacktrace)
+#define ENABLE_STACK_TRACE 1
+#else
+#define ENABLE_STACK_TRACE 0
+#endif
 
 /* Application precision -- can be set to single or double precision */
 #if defined(SINGLE_PRECISION)
@@ -372,5 +393,645 @@ inline Vector3f hsv_to_rgb(Float h, Float s, Float v) {
         case 3:  return Vector3f(p, q, v); break;
         case 4:  return Vector3f(t, p, v); break;
         default: return Vector3f(v, p, q); break;
+    }
+}
+
+// Exception classes
+class NullPointerException : public std::runtime_error {
+public:
+    explicit NullPointerException(const std::string &msg) : std::runtime_error(msg) {}
+};
+
+class ResourceLoadException : public std::runtime_error {
+public:
+    explicit ResourceLoadException(const std::string &msg) : std::runtime_error(msg) {}
+};
+
+class NetworkException : public std::runtime_error {
+public:
+    explicit NetworkException(const std::string &msg) : std::runtime_error(msg) {}
+};
+
+class ParallelException : public std::runtime_error {
+public:
+    explicit ParallelException(const std::string &msg) : std::runtime_error(msg) {}
+};
+
+class MathException : public std::runtime_error {
+public:
+    explicit MathException(const std::string &msg) : std::runtime_error(msg) {}
+};
+
+class ArgumentException : public std::runtime_error {
+public:
+    explicit ArgumentException(const std::string &msg) : std::runtime_error(msg) {}
+};
+
+// SafePtr template class
+/**
+ * @brief A smart pointer that provides automatic null value checking and exception throwing
+ * @tparam T Type of the pointed-to object
+ */
+template <typename T>
+class SafePtr {
+private:
+    T* ptr;
+    std::string name;
+
+    void checkNull() const {
+        if (ptr == nullptr) {
+            throw NullPointerException(name.empty() ? "SafePtr is null" : "SafePtr '" + name + "' is null");
+        }
+    }
+
+public:
+    /**
+     * @brief Default constructor
+     */
+    SafePtr() : ptr(nullptr), name("") {}
+
+    /**
+     * @brief Constructor with raw pointer
+     * @param p Raw pointer to manage
+     * @param n Optional name for better error messages
+     */
+    explicit SafePtr(T* p, const std::string &n = "") : ptr(p), name(n) {}
+
+    /**
+     * @brief Copy constructor
+     */
+    SafePtr(const SafePtr &other) : ptr(other.ptr), name(other.name) {}
+
+    /**
+     * @brief Move constructor
+     */
+    SafePtr(SafePtr &&other) noexcept : ptr(other.ptr), name(std::move(other.name)) {
+        other.ptr = nullptr;
+    }
+
+    /**
+     * @brief Destructor
+     */
+    ~SafePtr() = default;
+
+    /**
+     * @brief Copy assignment operator
+     */
+    SafePtr &operator=(const SafePtr &other) {
+        if (this != &other) {
+            ptr = other.ptr;
+            name = other.name;
+        }
+        return *this;
+    }
+
+    /**
+     * @brief Move assignment operator
+     */
+    SafePtr &operator=(SafePtr &&other) noexcept {
+        if (this != &other) {
+            ptr = other.ptr;
+            name = std::move(other.name);
+            other.ptr = nullptr;
+        }
+        return *this;
+    }
+
+    /**
+     * @brief Assignment from raw pointer
+     */
+    SafePtr &operator=(T* p) {
+        ptr = p;
+        return *this;
+    }
+
+    /**
+     * @brief Dereference operator
+     */
+    T &operator*() const {
+        checkNull();
+        return *ptr;
+    }
+
+    /**
+     * @brief Member access operator
+     */
+    T* operator->() const {
+        checkNull();
+        return ptr;
+    }
+
+    /**
+     * @brief Get the raw pointer (use with caution)
+     */
+    T* get() const {
+        return ptr;
+    }
+
+    /**
+     * @brief Check if the pointer is null
+     */
+    bool isNull() const {
+        return ptr == nullptr;
+    }
+
+    /**
+     * @brief Explicit conversion to bool
+     */
+    explicit operator bool() const {
+        return !isNull();
+    }
+
+    /**
+     * @brief Set a name for better error messages
+     */
+    void setName(const std::string &n) {
+        name = n;
+    }
+
+    /**
+     * @brief Reset the pointer
+     */
+    void reset(T* p = nullptr) {
+        ptr = p;
+    }
+};
+
+// Log class
+/**
+ * @brief Multi-level logging system with stack trace support for errors
+ */
+class Log {
+public:
+    enum Level {
+        DEBUG,
+        INFO,
+        WARN,
+        ERROR
+    };
+
+private:
+    static Level currentLevel;
+    static std::ofstream logFile;
+    static std::mutex logMutex;
+    static bool consoleOutput;
+    static bool fileOutput;
+
+    static std::string levelToString(Level level) {
+        switch (level) {
+            case DEBUG: return "DEBUG";
+            case INFO:  return "INFO";
+            case WARN:  return "WARN";
+            case ERROR: return "ERROR";
+            default:    return "UNKNOWN";
+        }
+    }
+
+    static std::string getTimestamp() {
+        auto now = std::chrono::system_clock::now();
+        auto time_t_now = std::chrono::system_clock::to_time_t(now);
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
+        
+        std::stringstream ss;
+        ss << std::put_time(std::localtime(&time_t_now), "%Y-%m-%d %H:%M:%S.") << std::setw(3) << std::setfill('0') << ms.count();
+        return ss.str();
+    }
+
+    static std::string getStackTrace() {
+        std::ostringstream oss;
+        oss << std::this_thread::get_id() << "\n";
+        
+        try {
+            std::stacktrace st = std::stacktrace::current();
+            for (std::size_t i = 1; i < st.size(); ++i) {
+                oss << "  " << st[i] << "\n";
+            }
+        } catch (...) {
+            oss << "  Stack trace not available\n";
+        }
+        
+        return oss.str();
+    }
+
+public:
+    /**
+     * @brief Initialize the logging system
+     * @param level Minimum log level to output
+     * @param filename Optional log file path
+     * @param console Whether to output to console
+     * @param file Whether to output to file
+     */
+    static void initialize(Level level = INFO, const std::string &filename = "", bool console = true, bool file = false) {
+        currentLevel = level;
+        consoleOutput = console;
+        fileOutput = file;
+
+        if (fileOutput && !filename.empty()) {
+            logFile.open(filename, std::ios::app);
+            if (!logFile.is_open()) {
+                std::cerr << "Failed to open log file: " << filename << std::endl;
+                fileOutput = false;
+            }
+        }
+    }
+
+    /**
+     * @brief Shutdown the logging system
+     */
+    static void shutdown() {
+        if (logFile.is_open()) {
+            logFile.close();
+        }
+    }
+
+    /**
+     * @brief Set the current log level
+     */
+    static void setLevel(Level level) {
+        currentLevel = level;
+    }
+
+    /**
+     * @brief Log a message
+     * @param level Log level
+     * @param format Format string
+     * @param ... Variable arguments
+     */
+    static void log(Level level, const char *format, ...) {
+        if (level < currentLevel) {
+            return;
+        }
+
+        std::lock_guard<std::mutex> lock(logMutex);
+
+        va_list args;
+        va_start(args, format);
+        
+        std::stringstream ss;
+        ss << getTimestamp() << " [" << levelToString(level) << "] ";
+        
+        char buffer[4096];
+        vsnprintf(buffer, sizeof(buffer), format, args);
+        ss << buffer;
+        
+        va_end(args);
+
+        if (level == ERROR) {
+            ss << "\nStack trace:\n" << getStackTrace();
+        }
+
+        std::string message = ss.str();
+
+        if (consoleOutput) {
+            std::ostream &os = (level == ERROR) ? std::cerr : std::cout;
+            os << message << std::endl;
+        }
+
+        if (fileOutput && logFile.is_open()) {
+            logFile << message << std::endl;
+        }
+    }
+
+    /**
+     * @brief Log a debug message
+     */
+    static void debug(const char *format, ...) {
+        if (DEBUG < currentLevel) {
+            return;
+        }
+
+        va_list args;
+        va_start(args, format);
+        log(DEBUG, format, args);
+        va_end(args);
+    }
+
+    /**
+     * @brief Log an info message
+     */
+    static void info(const char *format, ...) {
+        if (INFO < currentLevel) {
+            return;
+        }
+
+        va_list args;
+        va_start(args, format);
+        log(INFO, format, args);
+        va_end(args);
+    }
+
+    /**
+     * @brief Log a warning message
+     */
+    static void warn(const char *format, ...) {
+        if (WARN < currentLevel) {
+            return;
+        }
+
+        va_list args;
+        va_start(args, format);
+        log(WARN, format, args);
+        va_end(args);
+    }
+
+    /**
+     * @brief Log an error message
+     */
+    static void error(const char *format, ...) {
+        if (ERROR < currentLevel) {
+            return;
+        }
+
+        va_list args;
+        va_start(args, format);
+        log(ERROR, format, args);
+        va_end(args);
+    }
+
+    /**
+     * @brief Log an exception
+     */
+    static void error(const std::exception &e) {
+        error("Exception: %s", e.what());
+    }
+
+    /**
+     * @brief Log an exception with custom message
+     */
+    static void error(const std::string &msg, const std::exception &e) {
+        error("%s: %s", msg.c_str(), e.what());
+    }
+};
+
+// Log class static members initialization
+Log::Level Log::currentLevel = Log::INFO;
+std::ofstream Log::logFile;
+std::mutex Log::logMutex;
+bool Log::consoleOutput = true;
+bool Log::fileOutput = false;
+
+// Memory allocation utilities
+/**
+ * @brief Allocate memory with error checking
+ * @tparam T Type of object to allocate
+ * @param count Number of objects to allocate
+ * @param name Optional name for error messages
+ * @return Pointer to allocated memory
+ * @throws std::bad_alloc if allocation fails
+ */
+template <typename T>
+T* safeMalloc(size_t count = 1, const std::string &name = "") {
+    try {
+        T* ptr = new T[count];
+        Log::debug("Allocated %zu bytes for %s at address %p", sizeof(T) * count, name.empty() ? "unknown" : name.c_str(), ptr);
+        return ptr;
+    } catch (const std::bad_alloc &e) {
+        Log::error("Memory allocation failed for %s: %s", name.empty() ? "unknown" : name.c_str(), e.what());
+        throw;
+    }
+}
+
+/**
+ * @brief Free memory with error checking
+ * @tparam T Type of object to free
+ * @param ptr Pointer to memory to free
+ * @param name Optional name for error messages
+ */
+template <typename T>
+void safeFree(T* &ptr, const std::string &name = "") {
+    if (ptr != nullptr) {
+        Log::debug("Freeing memory for %s at address %p", name.empty() ? "unknown" : name.c_str(), ptr);
+        delete[] ptr;
+        ptr = nullptr;
+    }
+}
+
+// Math utilities with safety checks
+/**
+ * @brief Safe division with zero check
+ * @tparam T Numeric type
+ * @param numerator Numerator
+ * @param denominator Denominator
+ * @return Result of division
+ * @throws MathException if denominator is zero
+ */
+template <typename T>
+T safeDivide(T numerator, T denominator, const std::string &context = "") {
+    if (denominator == T(0)) {
+        std::string msg = "Division by zero";
+        if (!context.empty()) {
+            msg += " in: " + context;
+        }
+        Log::error(msg.c_str());
+        throw MathException(msg);
+    }
+    return numerator / denominator;
+}
+
+/**
+ * @brief Safe square root with non-negative check
+ * @tparam T Numeric type
+ * @param value Value to take square root of
+ * @return Square root of value
+ * @throws MathException if value is negative
+ */
+template <typename T>
+T safeSqrt(T value, const std::string &context = "") {
+    if (value < T(0)) {
+        std::string msg = "Square root of negative number";
+        if (!context.empty()) {
+            msg += " in: " + context;
+        }
+        Log::error(msg.c_str());
+        throw MathException(msg);
+    }
+    return std::sqrt(value);
+}
+
+/**
+ * @brief Check if a value is finite (not NaN or infinite)
+ * @tparam T Numeric type
+ * @param value Value to check
+ * @param context Optional context for error message
+ * @return True if value is finite
+ * @throws MathException if value is not finite
+ */
+template <typename T>
+bool checkFinite(T value, const std::string &context = "") {
+    if (!std::isfinite(value)) {
+        std::string msg = "Non-finite value detected";
+        if (!context.empty()) {
+            msg += " in: " + context;
+        }
+        Log::error(msg.c_str());
+        throw MathException(msg);
+    }
+    return true;
+}
+
+// Parallel task wrapper with exception handling
+/**
+ * @brief Wrapper for TBB tasks that catches and logs exceptions
+ * @tparam Func Task function type
+ */
+template <typename Func>
+class ParallelTaskWrapper {
+private:
+    Func func;
+    std::string taskName;
+
+public:
+    /**
+     * @brief Constructor
+     * @param f Task function
+     * @param name Task name for logging
+     */
+    ParallelTaskWrapper(Func f, const std::string &name = "") : func(std::move(f)), taskName(name) {}
+
+    /**
+     * @brief Operator() for TBB execution
+     */
+    void operator()() const {
+        try {
+            Log::debug("Starting parallel task: %s", taskName.empty() ? "unknown" : taskName.c_str());
+            func();
+            Log::debug("Completed parallel task: %s", taskName.empty() ? "unknown" : taskName.c_str());
+        } catch (const std::exception &e) {
+            Log::error("Exception in parallel task %s: %s", taskName.empty() ? "unknown" : taskName.c_str(), e.what());
+            // Re-throw to allow TBB to handle it
+            throw;
+        } catch (...) {
+            Log::error("Unknown exception in parallel task %s", taskName.empty() ? "unknown" : taskName.c_str());
+            // Re-throw to allow TBB to handle it
+            throw;
+        }
+    }
+
+    /**
+     * @brief Create a wrapper for a task function
+     * @tparam F Task function type
+     * @param f Task function
+     * @param name Task name for logging
+     * @return Wrapped task
+     */
+    template <typename F>
+    static ParallelTaskWrapper<F> create(F f, const std::string &name = "") {
+        return ParallelTaskWrapper<F>(std::move(f), name);
+    }
+};
+
+// State snapshot utility
+/**
+ * @brief Utility class for creating and managing program state snapshots
+ */
+class StateSnapshot {
+private:
+    std::string snapshotName;
+    std::string timestamp;
+    std::function<void()> restoreFunction;
+
+public:
+    /**
+     * @brief Constructor
+     * @param name Snapshot name
+     * @param restoreFunc Function to restore the state
+     */
+    StateSnapshot(const std::string &name, std::function<void()> restoreFunc)
+        : snapshotName(name), restoreFunction(std::move(restoreFunc)) {
+        auto now = std::chrono::system_clock::now();
+        auto time_t_now = std::chrono::system_clock::to_time_t(now);
+        std::stringstream ss;
+        ss << std::put_time(std::localtime(&time_t_now), "%Y-%m-%d %H:%M:%S");
+        timestamp = ss.str();
+        
+        Log::info("Created state snapshot: %s at %s", snapshotName.c_str(), timestamp.c_str());
+    }
+
+    /**
+     * @brief Restore the state from this snapshot
+     */
+    void restore() {
+        Log::info("Restoring state from snapshot: %s", snapshotName.c_str());
+        try {
+            restoreFunction();
+            Log::info("Successfully restored state from snapshot: %s", snapshotName.c_str());
+        } catch (const std::exception &e) {
+            Log::error("Failed to restore state from snapshot %s: %s", snapshotName.c_str(), e.what());
+            throw;
+        }
+    }
+
+    /**
+     * @brief Get the snapshot name
+     */
+    const std::string &getName() const {
+        return snapshotName;
+    }
+
+    /**
+     * @brief Get the snapshot timestamp
+     */
+    const std::string &getTimestamp() const {
+        return timestamp;
+    }
+};
+
+// Global state for snapshots
+inline std::vector<std::shared_ptr<StateSnapshot>> g_snapshots;
+inline std::mutex g_snapshotsMutex;
+
+/**
+ * @brief Create a new state snapshot
+ * @param name Snapshot name
+ * @param restoreFunc Function to restore the state
+ * @return Shared pointer to the new snapshot
+ */
+inline std::shared_ptr<StateSnapshot> createSnapshot(const std::string &name, std::function<void()> restoreFunc) {
+    std::lock_guard<std::mutex> lock(g_snapshotsMutex);
+    auto snapshot = std::make_shared<StateSnapshot>(name, std::move(restoreFunc));
+    g_snapshots.push_back(snapshot);
+    return snapshot;
+}
+
+/**
+ * @brief Get the most recent state snapshot
+ * @return Shared pointer to the most recent snapshot, or null if none exist
+ */
+inline std::shared_ptr<StateSnapshot> getMostRecentSnapshot() {
+    std::lock_guard<std::mutex> lock(g_snapshotsMutex);
+    if (g_snapshots.empty()) {
+        return nullptr;
+    }
+    return g_snapshots.back();
+}
+
+/**
+ * @brief Clear all state snapshots
+ */
+inline void clearSnapshots() {
+    std::lock_guard<std::mutex> lock(g_snapshotsMutex);
+    g_snapshots.clear();
+    Log::info("Cleared all state snapshots");
+}
+
+// Global exception handler
+inline void globalExceptionHandler() {
+    try {
+        throw;
+    } catch (const std::exception &e) {
+        Log::error("Unhandled exception: %s", e.what());
+    } catch (...) {
+        Log::error("Unhandled unknown exception");
+    }
+    
+    // Try to restore to most recent snapshot
+    auto snapshot = getMostRecentSnapshot();
+    if (snapshot) {
+        Log::info("Attempting to restore to most recent snapshot");
+        try {
+            snapshot->restore();
+        } catch (...) {
+            Log::error("Failed to restore from snapshot");
+        }
     }
 }

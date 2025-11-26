@@ -23,20 +23,53 @@ extern "C" {
     #include "rply.h"
 }
 
-void load_mesh_or_pointcloud(const std::string &filename, MatrixXu &F, MatrixXf &V, MatrixXf &N,
-              const ProgressCallback &progress) {
-    std::string extension;
-    if (filename.size() > 4)
-        extension = str_tolower(filename.substr(filename.size()-4));
+void load_mesh_or_pointcloud(const std::string &filename, MatrixXu &F, MatrixXf &V, MatrixXf &N, const ProgressCallback &progress) {
+    Log::info("Attempting to load mesh or pointcloud from: %s", filename.c_str());
 
-    if (extension == ".ply")
-        load_ply(filename, F, V, N, false, progress);
-    else if (extension == ".obj")
-        load_obj(filename, F, V, progress);
-    else if (extension == ".aln")
-        load_pointcloud(filename, V, N, progress);
-    else
-        throw std::runtime_error("load_mesh_or_pointcloud: Unknown file extension \"" + extension + "\" (.ply/.obj/.aln are supported)");
+    // Check if file exists and is readable
+    std::ifstream file(filename);
+    if (!file.good()) {
+        std::string errorMsg = "File not found or unreadable: " + filename;
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
+    file.close();
+
+    // Check file extension
+    std::string extension;
+    if (filename.size() > 4) {
+        extension = str_tolower(filename.substr(filename.size()-4));
+    } else {
+        std::string errorMsg = "Invalid file name (too short): " + filename;
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
+
+    try {
+        if (extension == ".ply") {
+            Log::debug("Loading PLY file");
+            load_ply(filename, F, V, N, false, progress);
+        } else if (extension == ".obj") {
+            Log::debug("Loading OBJ file");
+            load_obj(filename, F, V, progress);
+        } else if (extension == ".aln") {
+            Log::debug("Loading pointcloud file");
+            load_pointcloud(filename, V, N, progress);
+        } else {
+            std::string errorMsg = "Unknown file extension \"" + extension + "\" (.ply/.obj/.aln are supported)";
+            Log::error(errorMsg.c_str());
+            throw ResourceLoadException(errorMsg);
+        }
+        Log::info("Successfully loaded file: %s", filename.c_str());
+    } catch (const std::exception &e) {
+        std::string errorMsg = "Failed to load file " + filename + ": " + e.what();
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    } catch (...) {
+        std::string errorMsg = "Failed to load file " + filename + ": Unknown error";
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
 }
 
 void write_mesh(const std::string &filename, const MatrixXu &F,
@@ -55,21 +88,26 @@ void write_mesh(const std::string &filename, const MatrixXu &F,
         throw std::runtime_error("write_mesh: Unknown file extension \"" + extension + "\" (.ply/.obj are supported)");
 }
 
-void load_ply(const std::string &filename, MatrixXu &F, MatrixXf &V,
-              MatrixXf &N, bool pointcloud, const ProgressCallback &progress) {
-    auto message_cb = [](p_ply ply, const char *msg) { cerr << "rply: " << msg << endl; };
+void load_ply(const std::string &filename, MatrixXu &F, MatrixXf &V, MatrixXf &N, bool pointcloud, const ProgressCallback &progress) {
+    auto message_cb = [](p_ply ply, const char *msg) { 
+        Log::warn("rply: %s", msg); 
+    };
 
     Timer<> timer;
-    cout << "Loading \"" << filename << "\" .. ";
-    cout.flush();
+    Log::info("Loading PLY file: %s", filename.c_str());
 
     p_ply ply = ply_open(filename.c_str(), message_cb, 0, nullptr);
-    if (!ply)
-        throw std::runtime_error("Unable to open PLY file \"" + filename + "\"!");
+    if (!ply) {
+        std::string errorMsg = "Unable to open PLY file \"" + filename + "\"!";
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
 
     if (!ply_read_header(ply)) {
         ply_close(ply);
-        throw std::runtime_error("Unable to open PLY header of \"" + filename + "\"!");
+        std::string errorMsg = "Unable to read PLY header of \"" + filename + "\"!";
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
     }
 
     p_ply_element element = nullptr;
@@ -87,10 +125,17 @@ void load_ply(const std::string &filename, MatrixXu &F, MatrixXf &V,
             faceCount = (uint32_t) nInstances;
     }
 
-    if (vertexCount == 0 && faceCount == 0)
-        throw std::runtime_error("PLY file \"" + filename + "\" is invalid! No face/vertex/elements found!");
-    else if (!pointcloud && faceCount == 0)
-        throw std::runtime_error("PLY file \"" + filename + "\" is invalid! No faces found!");
+    if (vertexCount == 0 && faceCount == 0) {
+        ply_close(ply);
+        std::string errorMsg = "PLY file \"" + filename + "\" is invalid! No face/vertex elements found!";
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    } else if (!pointcloud && faceCount == 0) {
+        ply_close(ply);
+        std::string errorMsg = "PLY file \"" + filename + "\" is invalid! No faces found!";
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
 
     F.resize(3, faceCount);
     V.resize(3, vertexCount);
@@ -164,7 +209,9 @@ void load_ply(const std::string &filename, MatrixXu &F, MatrixXf &V,
         !ply_set_read_cb(ply, "vertex", "y", rply_vertex_cb, &vcbData, 1) ||
         !ply_set_read_cb(ply, "vertex", "z", rply_vertex_cb, &vcbData, 2)) {
         ply_close(ply);
-        throw std::runtime_error("PLY file \"" + filename + "\" does not contain vertex position data!");
+        std::string errorMsg = "PLY file \"" + filename + "\" does not contain vertex position data!";
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
     }
 
     if (pointcloud && faceCount == 0) {
@@ -173,25 +220,29 @@ void load_ply(const std::string &filename, MatrixXu &F, MatrixXf &V,
             !ply_set_read_cb(ply, "vertex", "ny", rply_vertex_normal_cb, &vncbData, 1) ||
             !ply_set_read_cb(ply, "vertex", "nz", rply_vertex_normal_cb, &vncbData, 2)) {
             ply_close(ply);
-            throw std::runtime_error("PLY file \"" + filename + "\" does not contain vertex normal or face data!");
+            std::string errorMsg = "PLY file \"" + filename + "\" does not contain vertex normal or face data!";
+            Log::error(errorMsg.c_str());
+            throw ResourceLoadException(errorMsg);
         }
     } else {
         if (!ply_set_read_cb(ply, "face", "vertex_indices", rply_index_cb, &fcbData, 0)) {
             ply_close(ply);
-            throw std::runtime_error("PLY file \"" + filename + "\" does not contain vertex indices!");
+            std::string errorMsg = "PLY file \"" + filename + "\" does not contain vertex indices!";
+            Log::error(errorMsg.c_str());
+            throw ResourceLoadException(errorMsg);
         }
     }
 
     if (!ply_read(ply)) {
         ply_close(ply);
-        throw std::runtime_error("Error while loading PLY data from \"" + filename + "\"!");
+        std::string errorMsg = "Error while loading PLY data from \"" + filename + "\"!";
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
     }
 
     ply_close(ply);
-    cout << "done. (V=" << vertexCount;
-    if (faceCount > 0)
-        cout << ", F=" << faceCount;
-    cout << ", took " << timeString(timer.value()) << ")" << endl;
+    Log::info("Successfully loaded PLY file: %s (V=%u, F=%u, took %s)", 
+              filename.c_str(), vertexCount, faceCount, timeString(timer.value()).c_str());
 }
 
 void write_ply(const std::string &filename, const MatrixXu &F,
@@ -328,6 +379,16 @@ void write_ply(const std::string &filename, const MatrixXu &F,
 
 void load_obj(const std::string &filename, MatrixXu &F, MatrixXf &V,
               const ProgressCallback &progress) {
+    Log::info("Loading OBJ file: %s", filename.c_str());
+    
+    // Check if file exists and is readable
+    std::ifstream is(filename);
+    if (!is.good()) {
+        std::string errorMsg = "File not found or unreadable: " + filename;
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
+    
     /// Vertex indices used by the OBJ format
     struct obj_vertex {
         uint32_t p = (uint32_t) -1;
@@ -339,10 +400,19 @@ void load_obj(const std::string &filename, MatrixXu &F, MatrixXf &V,
         inline obj_vertex(const std::string &string) {
             std::vector<std::string> tokens = str_tokenize(string, '/', true);
 
-            if (tokens.size() < 1 || tokens.size() > 3)
-                throw std::runtime_error("Invalid vertex data: \"" + string + "\"");
+            if (tokens.size() < 1 || tokens.size() > 3) {
+                std::string errorMsg = "Invalid vertex data: \"" + string + "\"";
+                Log::error(errorMsg.c_str());
+                throw ResourceLoadException(errorMsg);
+            }
 
-            p = str_to_uint32_t(tokens[0]);
+            try {
+                p = str_to_uint32_t(tokens[0]);
+            } catch (const std::exception &e) {
+                std::string errorMsg = "Invalid vertex index: \"" + tokens[0] + "\" - " + e.what();
+                Log::error(errorMsg.c_str());
+                throw ResourceLoadException(errorMsg);
+            }
 
             #if 0
                 if (tokens.size() >= 2 && !tokens[1].empty())
@@ -370,11 +440,6 @@ void load_obj(const std::string &filename, MatrixXu &F, MatrixXf &V,
 
     typedef std::unordered_map<obj_vertex, uint32_t, obj_vertexHash> VertexMap;
 
-    std::ifstream is(filename);
-    if (is.fail())
-        throw std::runtime_error("Unable to open OBJ file \"" + filename + "\"!");
-    cout << "Loading \"" << filename << "\" .. ";
-    cout.flush();
     Timer<> timer;
 
     std::vector<Vector3f>   positions;
@@ -385,86 +450,161 @@ void load_obj(const std::string &filename, MatrixXu &F, MatrixXf &V,
     VertexMap vertexMap;
 
     std::string line_str;
-    while (std::getline(is, line_str)) {
-        std::istringstream line(line_str);
+    uint32_t line_number = 0;
+    
+    try {
+        while (std::getline(is, line_str)) {
+            line_number++;
+            std::istringstream line(line_str);
 
-        std::string prefix;
-        line >> prefix;
+            std::string prefix;
+            line >> prefix;
 
-        if (prefix == "v") {
-            Vector3f p;
-            line >> p.x() >> p.y() >> p.z();
-            positions.push_back(p);
-        } else if (prefix == "vt") {
-            /*
-            Vector2f tc;
-            line >> tc.x() >> tc.y();
-            texcoords.push_back(tc);
-            */
-        } else if (prefix == "vn") {
-            /*
-            Vector3f n;
-            line >> n.x() >> n.y() >> n.z();
-            normals.push_back(n);
-            */
-        } else if (prefix == "f") {
-            std::string v1, v2, v3, v4;
-            line >> v1 >> v2 >> v3 >> v4;
-            obj_vertex tri[6];
-            int nVertices = 3;
+            if (prefix == "v") {
+                Vector3f p;
+                if (!(line >> p.x() >> p.y() >> p.z())) {
+                    std::string errorMsg = "Invalid vertex position on line " + std::to_string(line_number);
+                    Log::error(errorMsg.c_str());
+                    throw ResourceLoadException(errorMsg);
+                }
+                positions.push_back(p);
+            } else if (prefix == "vt") {
+                /*
+                Vector2f tc;
+                line >> tc.x() >> tc.y();
+                texcoords.push_back(tc);
+                */
+            } else if (prefix == "vn") {
+                /*
+                Vector3f n;
+                line >> n.x() >> n.y() >> n.z();
+                normals.push_back(n);
+                */
+            } else if (prefix == "f") {
+                std::string v1, v2, v3, v4;
+                if (!(line >> v1 >> v2 >> v3)) {
+                    std::string errorMsg = "Invalid face data on line " + std::to_string(line_number);
+                    Log::error(errorMsg.c_str());
+                    throw ResourceLoadException(errorMsg);
+                }
+                line >> v4;
+                
+                obj_vertex tri[6];
+                int nVertices = 3;
 
-            tri[0] = obj_vertex(v1);
-            tri[1] = obj_vertex(v2);
-            tri[2] = obj_vertex(v3);
+                tri[0] = obj_vertex(v1);
+                tri[1] = obj_vertex(v2);
+                tri[2] = obj_vertex(v3);
 
-            if (!v4.empty()) {
-                /* This is a quad, split into two triangles */
-                tri[3] = obj_vertex(v4);
-                tri[4] = tri[0];
-                tri[5] = tri[2];
-                nVertices = 6;
-            }
-            /* Convert to an indexed vertex list */
-            for (int i=0; i<nVertices; ++i) {
-                const obj_vertex &v = tri[i];
-                VertexMap::const_iterator it = vertexMap.find(v);
-                if (it == vertexMap.end()) {
-                    vertexMap[v] = (uint32_t) vertices.size();
-                    indices.push_back((uint32_t) vertices.size());
-                    vertices.push_back(v);
-                } else {
-                    indices.push_back(it->second);
+                if (!v4.empty()) {
+                    /* This is a quad, split into two triangles */
+                    tri[3] = obj_vertex(v4);
+                    tri[4] = tri[0];
+                    tri[5] = tri[2];
+                    nVertices = 6;
+                }
+                /* Convert to an indexed vertex list */
+                for (int i=0; i<nVertices; ++i) {
+                    const obj_vertex &v = tri[i];
+                    if (v.p == (uint32_t)-1 || v.p > positions.size()) {
+                        std::string errorMsg = "Invalid vertex index " + std::to_string(v.p) + " on line " + std::to_string(line_number);
+                        Log::error(errorMsg.c_str());
+                        throw ResourceLoadException(errorMsg);
+                    }
+                    
+                    VertexMap::const_iterator it = vertexMap.find(v);
+                    if (it == vertexMap.end()) {
+                        vertexMap[v] = (uint32_t) vertices.size();
+                        indices.push_back((uint32_t) vertices.size());
+                        vertices.push_back(v);
+                    } else {
+                        indices.push_back(it->second);
+                    }
                 }
             }
+            // Ignore other prefixes (comments, groups, etc.)
         }
+    } catch (const ResourceLoadException &) {
+        throw; // Re-throw ResourceLoadException
+    } catch (const std::exception &e) {
+        std::string errorMsg = "Error processing OBJ file on line " + std::to_string(line_number) + ": " + e.what();
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    } catch (...) {
+        std::string errorMsg = "Unknown error processing OBJ file on line " + std::to_string(line_number);
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
     }
 
+    // 验证加载的数据
+    if (positions.empty()) {
+        std::string errorMsg = "OBJ file contains no vertices: " + filename;
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
+    
+    if (indices.empty()) {
+        std::string errorMsg = "OBJ file contains no faces: " + filename;
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
+    
+    if (indices.size() % 3 != 0) {
+        std::string errorMsg = "Invalid number of face indices in OBJ file: " + filename;
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
+    
     F.resize(3, indices.size()/3);
     memcpy(F.data(), indices.data(), sizeof(uint32_t)*indices.size());
 
     V.resize(3, vertices.size());
-    for (uint32_t i=0; i<vertices.size(); ++i)
-        V.col(i) = positions.at(vertices[i].p-1);
+    try {
+        for (uint32_t i=0; i<vertices.size(); ++i) {
+            uint32_t pos_index = vertices[i].p - 1;
+            if (pos_index >= positions.size()) {
+                std::string errorMsg = "Vertex index " + std::to_string(vertices[i].p) + " out of range (max " + std::to_string(positions.size()) + ")";
+                Log::error(errorMsg.c_str());
+                throw ResourceLoadException(errorMsg);
+            }
+            V.col(i) = positions.at(pos_index);
+        }
+    } catch (const std::out_of_range &e) {
+        std::string errorMsg = "Invalid vertex index in OBJ file: " + std::string(e.what());
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
 
-    cout << "done. (V=" << V.cols() << ", F=" << F.cols() << ", took "
-         << timeString(timer.value()) << ")" << endl;
+    Log::info("Successfully loaded OBJ file: %s (V=%u, F=%u, took %s)", 
+              filename.c_str(), V.cols(), F.cols(), timeString(timer.value()).c_str());
 }
 
 void load_pointcloud(const std::string &filename, MatrixXf &V, MatrixXf &N,
                      const ProgressCallback &progress) {
+    Log::info("Loading pointcloud file: %s", filename.c_str());
+    
+    // Check if file exists and is readable
     std::ifstream is(filename);
-    if (is.fail())
-        throw std::runtime_error("Unable to open ALN file \"" + filename + "\"!");
-    cout.flush();
+    if (!is.good()) {
+        std::string errorMsg = "File not found or unreadable: " + filename;
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
+    
     Timer<> timer;
     std::istringstream line;
 
+    uint32_t line_number = 0;
+    
     auto fetch_line = [&]() {
         std::string line_str;
         do {
-            std::getline(is, line_str);
-            if (is.eof())
-                throw std::runtime_error("Parser error while processing ALN file!");
+            if (!std::getline(is, line_str)) {
+                std::string errorMsg = "Unexpected end of file while processing ALN file";
+                Log::error(errorMsg.c_str());
+                throw ResourceLoadException(errorMsg);
+            }
+            line_number++;
         } while (line_str.empty() || line_str[0] == '#');
         line.clear();
         line.str(std::move(line_str));
@@ -474,16 +614,22 @@ void load_pointcloud(const std::string &filename, MatrixXf &V, MatrixXf &N,
         while (!(line >> value)) {
             if (line.eof())
                 fetch_line();
-            else
-                throw std::runtime_error("Parser error while processing ALN file!");
+            else {
+                std::string errorMsg = "Parser error while reading string on line " + std::to_string(line_number);
+                Log::error(errorMsg.c_str());
+                throw ResourceLoadException(errorMsg);
+            }
         }
     };
     auto fetch_uint = [&](uint32_t &value) {
         while (!(line >> value)) {
             if (line.eof())
                 fetch_line();
-            else
-                throw std::runtime_error("Parser error while processing ALN file!");
+            else {
+                std::string errorMsg = "Parser error while reading integer on line " + std::to_string(line_number);
+                Log::error(errorMsg.c_str());
+                throw ResourceLoadException(errorMsg);
+            }
         }
     };
 
@@ -491,54 +637,121 @@ void load_pointcloud(const std::string &filename, MatrixXf &V, MatrixXf &N,
         while (!(line >> value)) {
             if (line.eof())
                 fetch_line();
-            else
-                throw std::runtime_error("Parser error while processing ALN file!");
+            else {
+                std::string errorMsg = "Parser error while reading float on line " + std::to_string(line_number);
+                Log::error(errorMsg.c_str());
+                throw ResourceLoadException(errorMsg);
+            }
         }
     };
 
-    uint32_t nFiles;
-    fetch_uint(nFiles);
+    try {
+        uint32_t nFiles;
+        fetch_uint(nFiles);
+        
+        if (nFiles == 0) {
+            std::string errorMsg = "ALN file contains no files to load";
+            Log::error(errorMsg.c_str());
+            throw ResourceLoadException(errorMsg);
+        }
 
 #if defined(_WIN32)
-    char path_drive[_MAX_DRIVE];
-    char path_dir[_MAX_DIR];
-    char path_fname[_MAX_FNAME];
-    char path_ext[_MAX_EXT];
-    _splitpath(filename.c_str(), path_drive, path_dir, path_fname, path_ext);
+        char path_drive[_MAX_DRIVE];
+        char path_dir[_MAX_DIR];
+        char path_fname[_MAX_FNAME];
+        char path_ext[_MAX_EXT];
+        _splitpath(filename.c_str(), path_drive, path_dir, path_fname, path_ext);
+        std::string base_path = std::string(path_drive) + std::string(path_dir);
 #else
-    char *path_dir = dirname((char *) filename.c_str());
+        char *path_dir = dirname((char *) filename.c_str());
+        std::string base_path = std::string(path_dir);
 #endif
 
-    for (uint32_t i=0; i<nFiles; ++i) {
-        std::string filename_sub;
-        fetch_string(filename_sub);
-        MatrixXu F_sub;
-        MatrixXf V_sub, N_sub;
-        load_ply(std::string(path_dir) + "/" + filename_sub, F_sub, V_sub, N_sub, true);
-        Eigen::Matrix<Float, 4, 4> M;
-        for (uint32_t k=0; k<16; ++k)
-            fetch_float(M.data()[k]);
-        M.transposeInPlace();
-        for (uint32_t k=0; k<V_sub.cols(); ++k) {
-            Vector4f p;
-            p << V_sub.col(k), 1.0f;
-            p = (M*p).eval();
-            p /= p.w();
-            V_sub.col(k) = p.head<3>();
+        for (uint32_t i=0; i<nFiles; ++i) {
+            std::string filename_sub;
+            fetch_string(filename_sub);
+            
+            std::string full_path = base_path + "/" + filename_sub;
+            Log::debug("Loading PLY file from ALN: %s", full_path.c_str());
+            
+            MatrixXu F_sub;
+            MatrixXf V_sub, N_sub;
+            try {
+                load_ply(full_path, F_sub, V_sub, N_sub, true);
+            } catch (const ResourceLoadException &e) {
+                std::string errorMsg = "Failed to load PLY file referenced in ALN: " + full_path + " - " + e.what();
+                Log::error(errorMsg.c_str());
+                throw ResourceLoadException(errorMsg);
+            }
+            
+            Eigen::Matrix<Float, 4, 4> M;
+            for (uint32_t k=0; k<16; ++k)
+                fetch_float(M.data()[k]);
+            
+            M.transposeInPlace();
+            for (uint32_t k=0; k<V_sub.cols(); ++k) {
+                Vector4f p;
+                p << V_sub.col(k), 1.0f;
+                p = (M*p).eval();
+                
+                // 检查齐次坐标的w分量是否为零
+                if (std::abs(p.w()) < 1e-12f) {
+                    std::string errorMsg = "Invalid transformation matrix (w=0) for point " + std::to_string(k) + " in file " + filename_sub;
+                    Log::warn(errorMsg.c_str());
+                    p.w() = 1.0f; // 使用默认值避免除以零
+                }
+                
+                p /= p.w();
+                V_sub.col(k) = p.head<3>();
+            }
+            
+            if (N_sub.cols() == 0) {
+                Log::debug("Generating smooth normals for pointcloud: %s", filename_sub.c_str());
+                generate_smooth_normals(F_sub, V_sub, N_sub, true);
+            }
+            
+            uint32_t base = (uint32_t) V.cols();
+            V.conservativeResize(3, base + V_sub.cols());
+            V.block(0, base, 3, V_sub.cols()) = V_sub;
+            N.conservativeResize(3, base + N_sub.cols());
+            N.block(0, base, 3, N_sub.cols()) = N_sub;
+            
+            if (progress)
+                progress("Loading point cloud", i / (Float) (nFiles-1));
         }
-        if (N_sub.cols() == 0)
-            generate_smooth_normals(F_sub, V_sub, N_sub, true);
-        uint32_t base = (uint32_t) V.cols();
-        V.conservativeResize(3, base + V_sub.cols());
-        V.block(0, base, 3, V_sub.cols()) = V_sub;
-        N.conservativeResize(3, base + N_sub.cols());
-        N.block(0, base, 3, N_sub.cols()) = N_sub;
-        if (progress)
-            progress("Loading point cloud", i / (Float) (nFiles-1));
+    } catch (const ResourceLoadException &) {
+        throw; // Re-throw ResourceLoadException
+    } catch (const std::exception &e) {
+        std::string errorMsg = "Error processing ALN file on line " + std::to_string(line_number) + ": " + e.what();
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    } catch (...) {
+        std::string errorMsg = "Unknown error processing ALN file on line " + std::to_string(line_number);
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
     }
 
-    cout << "Point cloud loading finished. (V=" << V.cols() << ", took "
-         << timeString(timer.value()) << ")" << endl;
+    // 验证加载的点云数据
+    if (V.cols() == 0) {
+        std::string errorMsg = "Point cloud file contains no vertices: " + filename;
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
+    
+    if (N.cols() == 0) {
+        std::string errorMsg = "Point cloud file contains no normals: " + filename;
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
+    
+    if (V.cols() != N.cols()) {
+        std::string errorMsg = "Mismatch between number of vertices and normals in point cloud: " + filename;
+        Log::error(errorMsg.c_str());
+        throw ResourceLoadException(errorMsg);
+    }
+
+    Log::info("Successfully loaded pointcloud: %s (V=%u, took %s)", 
+              filename.c_str(), V.cols(), timeString(timer.value()).c_str());
 }
 
 void write_obj(const std::string &filename, const MatrixXu &F,

@@ -75,8 +75,11 @@ Vector3f rotate_vector_into_plane(Vector3f q, const Vector3f &source_normal, con
     const Float cosTheta = source_normal.dot(target_normal);
     if (cosTheta < 0.9999f) {
         Vector3f axis = source_normal.cross(target_normal);
-        q = q * cosTheta + axis.cross(q) +
-             axis * (axis.dot(q) * (1.0f - cosTheta) / axis.dot(axis));
+        Float axis_dot = axis.dot(axis);
+        if (axis_dot > RCPOVERFLOW) {
+            q = q * cosTheta + axis.cross(q) +
+                 axis * (axis.dot(q) * (1.0f - cosTheta) / axis_dot);
+        }
     }
     return q;
 }
@@ -410,11 +413,14 @@ std::pair<Vector3f, Vector3f> compat_position_intrinsic_4(
 
     if (cosTheta < 0.9999f) {
         Vector3f axis = n1.cross(n0);
-        Float factor = (1.0f - cosTheta) / axis.dot(axis);
-        Vector3f middle = middle_point(p0, n0, p1, n1);
-        o1 -= middle;
-        q1 = q1 * cosTheta + axis.cross(q1) + axis * (axis.dot(q1) * factor);
-        o1 = o1 * cosTheta + axis.cross(o1) + axis * (axis.dot(o1) * factor) + middle;
+        Float axis_dot = axis.dot(axis);
+        if (axis_dot > RCPOVERFLOW) {
+            Float factor = (1.0f - cosTheta) / axis_dot;
+            Vector3f middle = middle_point(p0, n0, p1, n1);
+            o1 -= middle;
+            q1 = q1 * cosTheta + axis.cross(q1) + axis * (axis.dot(q1) * factor);
+            o1 = o1 * cosTheta + axis.cross(o1) + axis * (axis.dot(o1) * factor) + middle;
+        }
     }
 
     return std::make_pair(
@@ -431,11 +437,14 @@ std::pair<Vector2i, Vector2i> compat_position_intrinsic_index_4(
 
     if (cosTheta < 0.9999f) {
         Vector3f axis = n1.cross(n0);
-        Float factor = (1.0f - cosTheta) / axis.dot(axis);
-        Vector3f middle = middle_point(p0, n0, p1, n1);
-        o1 -= middle;
-        q1 = q1 * cosTheta + axis.cross(q1) + axis * (axis.dot(q1) * factor);
-        o1 = o1 * cosTheta + axis.cross(o1) + axis * (axis.dot(o1) * factor) + middle;
+        Float axis_dot = axis.dot(axis);
+        if (axis_dot > RCPOVERFLOW) {
+            Float factor = (1.0f - cosTheta) / axis_dot;
+            Vector3f middle = middle_point(p0, n0, p1, n1);
+            o1 -= middle;
+            q1 = q1 * cosTheta + axis.cross(q1) + axis * (axis.dot(q1) * factor);
+            o1 = o1 * cosTheta + axis.cross(o1) + axis * (axis.dot(o1) * factor) + middle;
+        }
     }
 
     if (error)
@@ -455,11 +464,14 @@ std::pair<Vector3f, Vector3f> compat_position_intrinsic_3(
 
     if (cosTheta < 0.9999f) {
         Vector3f axis = n1.cross(n0);
-        Float factor = (1.0f - cosTheta) / axis.dot(axis);
-        Vector3f middle = middle_point(p0, n0, p1, n1);
-        o1 -= middle;
-        q1 = q1 * cosTheta + axis.cross(q1) + axis * (axis.dot(q1) * factor);
-        o1 = o1 * cosTheta + axis.cross(o1) + axis * (axis.dot(o1) * factor) + middle;
+        Float axis_dot = axis.dot(axis);
+        if (axis_dot > RCPOVERFLOW) {
+            Float factor = (1.0f - cosTheta) / axis_dot;
+            Vector3f middle = middle_point(p0, n0, p1, n1);
+            o1 -= middle;
+            q1 = q1 * cosTheta + axis.cross(q1) + axis * (axis.dot(q1) * factor);
+            o1 = o1 * cosTheta + axis.cross(o1) + axis * (axis.dot(o1) * factor) + middle;
+        }
     }
 
     return std::make_pair(
@@ -476,11 +488,14 @@ std::pair<Vector2i, Vector2i> compat_position_intrinsic_index_3(
 
     if (cosTheta < 0.9999f) {
         Vector3f axis = n1.cross(n0);
-        Float factor = (1.0f - cosTheta) / axis.dot(axis);
-        Vector3f middle = middle_point(p0, n0, p1, n1);
-        o1 -= middle;
-        q1 = q1 * cosTheta + axis.cross(q1) + axis * (axis.dot(q1) * factor);
-        o1 = o1 * cosTheta + axis.cross(o1) + axis * (axis.dot(o1) * factor) + middle;
+        Float axis_dot = axis.dot(axis);
+        if (axis_dot > RCPOVERFLOW) {
+            Float factor = (1.0f - cosTheta) / axis_dot;
+            Vector3f middle = middle_point(p0, n0, p1, n1);
+            o1 -= middle;
+            q1 = q1 * cosTheta + axis.cross(q1) + axis * (axis.dot(q1) * factor);
+            o1 = o1 * cosTheta + axis.cross(o1) + axis * (axis.dot(o1) * factor) + middle;
+        }
     }
 
     if (error)
@@ -750,9 +765,30 @@ static inline Float error_orientations_impl(const MultiResolutionHierarchy &mRes
     ) / (Float) (adj[mRes.size(level)] - adj[0]);
 }
 
-Float optimize_orientations(MultiResolutionHierarchy &mRes, int level,
-                            bool extrinsic, int rosy,
-                            const std::function<void(uint32_t)> &progress) {
+Float optimize_orientations(MultiResolutionHierarchy &mRes, int level, bool extrinsic, int rosy, const std::function<void(uint32_t)> &progress) {
+    // 输入数据规范性校验
+    if (level < 0 || level >= mRes.levels()) {
+        throw std::invalid_argument("Invalid level: " + std::to_string(level) + ", must be between 0 and " + std::to_string(mRes.levels()-1));
+    }
+    if (rosy != 2 && rosy != 4 && rosy != 6) {
+        throw std::invalid_argument("Invalid rotation symmetry type: " + std::to_string(rosy) + ", must be 2, 4, or 6");
+    }
+    if (mRes.size(level) == 0) {
+        throw std::runtime_error("MultiResolutionHierarchy at level " + std::to_string(level) + " is empty");
+    }
+    if (mRes.N(level).cols() != mRes.size(level) || mRes.N(level).rows() != 3) {
+        throw std::runtime_error("Normal matrix (N) has invalid dimensions at level " + std::to_string(level));
+    }
+    if (mRes.Q(level).cols() != mRes.size(level) || mRes.Q(level).rows() != 3) {
+        throw std::runtime_error("Orientation matrix (Q) has invalid dimensions at level " + std::to_string(level));
+    }
+    if (mRes.CQ(level).cols() != mRes.size(level) || mRes.CQ(level).rows() != 3) {
+        throw std::runtime_error("Constrained orientation matrix (CQ) has invalid dimensions at level " + std::to_string(level));
+    }
+    if (mRes.CQw(level).size() != mRes.size(level)) {
+        throw std::runtime_error("Constrained orientation weights (CQw) has invalid size at level " + std::to_string(level));
+    }
+
     if (rosy == 2) {
         if (extrinsic)
             return optimize_orientations_impl(mRes, level, compat_orientation_extrinsic_2, rotate180_by, progress);
@@ -769,7 +805,7 @@ Float optimize_orientations(MultiResolutionHierarchy &mRes, int level,
         else
             return optimize_orientations_impl(mRes, level, compat_orientation_intrinsic_6, rotate60_by, progress);
     } else {
-        throw std::runtime_error("Invalid rotation symmetry type " + std::to_string(rosy) + "!");
+        throw std::invalid_argument("Invalid rotation symmetry type " + std::to_string(rosy) + "!");
     }
 }
 
@@ -900,7 +936,7 @@ template <typename CompatFunctor, typename RoundFunctor> static inline Float opt
     const std::vector<std::vector<uint32_t>> &phases = mRes.phases(level);
     const AdjacencyMatrix &adj = mRes.adj(level);
     const MatrixXf &N = mRes.N(level), &Q = mRes.Q(level), &V = mRes.V(level);
-    const Float scale = mRes.scale(), inv_scale = 1.0f / scale;
+    const Float scale = mRes.scale(), inv_scale = safe_divide(1.0f, scale);
     const std::vector<uint32_t> *phase = nullptr;
     const MatrixXf &CQ = mRes.CQ(level);
     const MatrixXf &CO = mRes.CO(level);
@@ -1022,7 +1058,7 @@ static inline Float error_positions_impl(const MultiResolutionHierarchy &mRes,
     const AdjacencyMatrix &adj = mRes.adj(level);
     const MatrixXf &N = mRes.N(level), &Q = mRes.Q(level);
     const MatrixXf &O = mRes.O(level), &V = mRes.V(level);
-    const Float scale = mRes.scale(), inv_scale = 1.0f / scale;
+    const Float scale = mRes.scale(), inv_scale = safe_divide(1.0f, scale);
 
     auto map = [&](const tbb::blocked_range<uint32_t> &range, Float error) -> Float {
         for (uint32_t i = range.begin(); i<range.end(); ++i) {
@@ -1060,9 +1096,39 @@ static inline Float error_positions_impl(const MultiResolutionHierarchy &mRes,
     return total / (double) (adj[mRes.size(level)] - adj[0]);
 }
 
-Float optimize_positions(MultiResolutionHierarchy &mRes, int level,
-                         bool extrinsic, int posy,
-                         const std::function<void(uint32_t)> &progress) {
+Float optimize_positions(MultiResolutionHierarchy &mRes, int level, bool extrinsic, int posy, const std::function<void(uint32_t)> &progress) {
+    // 输入数据规范性校验
+    if (level < 0 || level >= mRes.levels()) {
+        throw std::invalid_argument("Invalid level: " + std::to_string(level) + ", must be between 0 and " + std::to_string(mRes.levels()-1));
+    }
+    if (posy != 3 && posy != 4) {
+        throw std::invalid_argument("Invalid position symmetry type: " + std::to_string(posy) + ", must be 3 or 4");
+    }
+    if (mRes.size(level) == 0) {
+        throw std::runtime_error("MultiResolutionHierarchy at level " + std::to_string(level) + " is empty");
+    }
+    if (mRes.N(level).cols() != mRes.size(level) || mRes.N(level).rows() != 3) {
+        throw std::runtime_error("Normal matrix (N) has invalid dimensions at level " + std::to_string(level));
+    }
+    if (mRes.Q(level).cols() != mRes.size(level) || mRes.Q(level).rows() != 3) {
+        throw std::runtime_error("Orientation matrix (Q) has invalid dimensions at level " + std::to_string(level));
+    }
+    if (mRes.V(level).cols() != mRes.size(level) || mRes.V(level).rows() != 3) {
+        throw std::runtime_error("Vertex matrix (V) has invalid dimensions at level " + std::to_string(level));
+    }
+    if (mRes.O(level).cols() != mRes.size(level) || mRes.O(level).rows() != 3) {
+        throw std::runtime_error("Position matrix (O) has invalid dimensions at level " + std::to_string(level));
+    }
+    if (mRes.CQ(level).cols() != mRes.size(level) || mRes.CQ(level).rows() != 3) {
+        throw std::runtime_error("Constrained orientation matrix (CQ) has invalid dimensions at level " + std::to_string(level));
+    }
+    if (mRes.CO(level).cols() != mRes.size(level) || mRes.CO(level).rows() != 3) {
+        throw std::runtime_error("Constrained position matrix (CO) has invalid dimensions at level " + std::to_string(level));
+    }
+    if (mRes.COw(level).size() != mRes.size(level)) {
+        throw std::runtime_error("Constrained position weights (COw) has invalid size at level " + std::to_string(level));
+    }
+
     if (posy == 3) {
         if (extrinsic)
             return optimize_positions_impl(mRes, level, compat_position_extrinsic_3, position_round_3, progress);
@@ -1074,7 +1140,7 @@ Float optimize_positions(MultiResolutionHierarchy &mRes, int level,
         else
             return optimize_positions_impl(mRes, level, compat_position_intrinsic_4, position_round_4, progress);
     } else {
-        throw std::runtime_error("Invalid position symmetry type " + std::to_string(posy) + "!");
+        throw std::invalid_argument("Invalid position symmetry type " + std::to_string(posy) + "!");
     }
 }
 
@@ -1109,7 +1175,7 @@ void compute_position_singularities(
     tbb::spin_mutex mutex;
     pos_sing.clear();
 
-    const Float scale = mRes.scale(), inv_scale = 1.0f / scale;
+    const Float scale = mRes.scale(), inv_scale = safe_divide(1.0f, scale);
 
     tbb::parallel_for(
         tbb::blocked_range<uint32_t>(0u, (uint32_t) F.cols(), GRAIN_SIZE),
@@ -1170,7 +1236,7 @@ static inline void freeze_ivars_positions_impl(MultiResolutionHierarchy &mRes,
                                                int level, Functor functor) {
     const AdjacencyMatrix &adj = mRes.adj(level);
     const MatrixXf &N = mRes.N(level), &Q = mRes.Q(level), &V = mRes.V(level), &O = mRes.O(level);
-    const Float scale = mRes.scale(), inv_scale = 1.0f / scale;
+    const Float scale = mRes.scale(), inv_scale = safe_divide(1.0f, scale);
 
     auto map = [&](const tbb::blocked_range<uint32_t> &range) {
         for (uint32_t i = range.begin(); i<range.end(); ++i) {
