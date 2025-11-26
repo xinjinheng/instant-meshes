@@ -103,7 +103,11 @@ void ProgressButton::draw(NVGcontext *ctx) {
             int w, h;
             ih *= 0.9f;
             nvgImageSize(ctx, mIcon, &w, &h);
-            iw = w * ih / h;
+            if (h > RCPOVERFLOW) {
+                iw = w * ih / h;
+            } else {
+                iw = w * ih; // 避免除以零，使用默认比例
+            }
         }
         if (mCaption != "")
             iw += mSize.y() * 0.15f;

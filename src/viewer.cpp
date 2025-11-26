@@ -1047,7 +1047,7 @@ void Viewer::renderMitsuba() {
             if (posy == 4)
                 compat_position = compat_position_intrinsic_4;
 
-            Float scale = mRes.scale(), inv_scale = 1/mRes.scale();
+            Float scale = mRes.scale(), inv_scale = safe_divide(1.0f, scale);
 
             UV.resize(2, F.cols() * 3);
 
@@ -1403,7 +1403,7 @@ void Viewer::extractConsensusGraph() {
     Float eps = mMeshStats.mAverageEdgeLength * (1.0f / 5.0f);
 
     int rosy = mOptimizer.rosy(), posy = mOptimizer.posy();
-    Float scale = mRes.scale(), inv_scale = 1 / scale;
+    Float scale = mRes.scale(), inv_scale = safe_divide(1.0f, scale);
     auto compat_orientation = rosy == 2 ? compat_orientation_extrinsic_2 :
         (rosy == 4 ? compat_orientation_extrinsic_4 : compat_orientation_extrinsic_6);
     auto compat_position = posy == 4 ? compat_position_extrinsic_index_4 : compat_position_extrinsic_index_3;

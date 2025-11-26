@@ -804,7 +804,7 @@ bool BVH::rayIntersectTri(const Ray &ray, uint32_t i, Float &t, Vector2f &uv) co
     Vector3f pvec = ray.d.cross(edge2);
 
     Float det = edge1.dot(pvec);
-    if (det == 0.0f)
+    if (std::abs(det) < RCPOVERFLOW)
         return false;
     Float inv_det = 1.0f / det;
 

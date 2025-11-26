@@ -749,7 +749,7 @@ void MultiResolutionHierarchy::propagateConstraints(int rosy, int posy) {
     else
         throw std::runtime_error("Unsupported symmetry!");
 
-    Float scale = mScale, inv_scale = 1/mScale;
+    Float scale = mScale, inv_scale = safe_divide(1.0f, scale);
 
     for (int l=0; l<levels()-1; ++l)  {
         const MatrixXf &N = mN[l];
@@ -809,7 +809,11 @@ void MultiResolutionHierarchy::propagateConstraints(int rosy, int posy) {
                             scale, inv_scale
                         );
                         cow = COw[upper[0]] + COw[upper[1]];
-                        co = (result.first * COw[upper[0]] + result.second * COw[upper[1]]) / cow;
+                        if (cow > RCPOVERFLOW) {
+                            co = (result.first * COw[upper[0]] + result.second * COw[upper[1]]) / cow;
+                        } else {
+                            co = (result.first + result.second) * 0.5f;
+                        }
                     }
                     if (co != Vector3f::Zero()) {
                         Vector3f n = N_next.col(i), v = V_next.col(i);
