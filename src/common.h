@@ -374,3 +374,145 @@ inline Vector3f hsv_to_rgb(Float h, Float s, Float v) {
         default: return Vector3f(v, p, q); break;
     }
 }
+
+/// Safe pointer template class with automatic null checking and exception throwing
+ template <typename T>
+ class SafePtr {
+ public:
+     SafePtr() : m_ptr(nullptr) {}
+     SafePtr(T* ptr) : m_ptr(ptr) {}
+     SafePtr(const SafePtr& other) : m_ptr(other.m_ptr) {}
+     SafePtr(SafePtr&& other) noexcept : m_ptr(other.m_ptr) { other.m_ptr = nullptr; }
+
+     ~SafePtr() {}
+
+     SafePtr& operator=(const SafePtr& other) {
+         if (this != &other) {
+             m_ptr = other.m_ptr;
+         }
+         return *this;
+     }
+
+     SafePtr& operator=(SafePtr&& other) noexcept {
+         if (this != &other) {
+             m_ptr = other.m_ptr;
+             other.m_ptr = nullptr;
+         }
+         return *this;
+     }
+
+     SafePtr& operator=(T* ptr) {
+         m_ptr = ptr;
+         return *this;
+     }
+
+     T& operator*() const {
+         if (!m_ptr) {
+             throw std::runtime_error("Attempt to dereference null pointer");
+         }
+         return *m_ptr;
+     }
+
+     T* operator->() const {
+         if (!m_ptr) {
+             throw std::runtime_error("Attempt to access member of null pointer");
+         }
+         return m_ptr;
+     }
+
+     operator bool() const {
+         return m_ptr != nullptr;
+     }
+
+     T* get() const {
+         return m_ptr;
+     }
+
+     void reset(T* ptr = nullptr) {
+         m_ptr = ptr;
+     }
+
+ private:
+     T* m_ptr;
+ };
+
+ /// Logging class with support for different log levels and stack tracing
+ class Log {
+ public:
+     enum Level {
+         DEBUG = 0,
+         INFO = 1,
+         WARN = 2,
+         ERROR = 3
+     };
+
+     static void setLevel(Level level) {
+         s_level = level;
+     }
+
+     static Level getLevel() {
+         return s_level;
+     }
+
+     static void debug(const std::string& message) {
+         if (s_level <= DEBUG) {
+             logMessage("DEBUG", message);
+         }
+     }
+
+     static void info(const std::string& message) {
+         if (s_level <= INFO) {
+             logMessage("INFO", message);
+         }
+     }
+
+     static void warn(const std::string& message) {
+         if (s_level <= WARN) {
+             logMessage("WARN", message);
+         }
+     }
+
+     static void error(const std::string& message) {
+         if (s_level <= ERROR) {
+             logMessage("ERROR", message);
+             logStackTrace();
+         }
+     }
+
+ private:
+     static void logMessage(const std::string& level, const std::string& message) {
+         auto now = std::chrono::system_clock::now();
+         auto time_t = std::chrono::system_clock::to_time_t(now);
+         auto tm = std::localtime(&time_t);
+         char time_str[20];
+         std::strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S", tm);
+
+         std::cerr << "[" << time_str << "] " << level << ": " << message << std::endl;
+     }
+
+     static void logStackTrace() {
+         // Simple stack trace implementation (platform-dependent)
+         std::cerr << "Stack trace:" << std::endl;
+ #if defined(_WIN32)
+         // Windows stack trace implementation
+         void* stack[10];
+         int frames = CaptureStackBackTrace(0, 10, stack, nullptr);
+         for (int i = 0; i < frames; ++i) {
+             std::cerr << "  " << stack[i] << std::endl;
+         }
+ #else
+         // Linux/macOS stack trace implementation
+         void* stack[10];
+         int frames = backtrace(stack, 10);
+         char** symbols = backtrace_symbols(stack, frames);
+         for (int i = 0; i < frames; ++i) {
+             std::cerr << "  " << symbols[i] << std::endl;
+         }
+         free(symbols);
+ #endif
+     }
+
+     static Level s_level;
+ };
+
+ Log::Level Log::s_level = Log::INFO;

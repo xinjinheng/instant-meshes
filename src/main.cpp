@@ -52,30 +52,50 @@ int main(int argc, char **argv) {
                     return -1;
                 }
                 nprocs = str_to_uint32_t(argv[i]);
+                if (nprocs < 1 || nprocs > 128) {
+                    cerr << "Error: Thread count must be between 1 and 128!" << endl;
+                    help = true;
+                }
             } else if (strcmp("--smooth", argv[i]) == 0 || strcmp("-S", argv[i]) == 0) {
                 if (++i >= argc) {
                     cerr << "Missing smoothing iteration count argument!" << endl;
                     return -1;
                 }
                 smooth_iter = str_to_uint32_t(argv[i]);
+                if (smooth_iter < 0 || smooth_iter > 10) {
+                    cerr << "Error: Smoothing iteration count must be between 0 and 10!" << endl;
+                    help = true;
+                }
             } else if (strcmp("--knn", argv[i]) == 0 || strcmp("-k", argv[i]) == 0) {
                 if (++i >= argc) {
                     cerr << "Missing knn point count argument!" << endl;
                     return -1;
                 }
                 knn_points = str_to_uint32_t(argv[i]);
+                if (knn_points < 3 || knn_points > 100) {
+                    cerr << "Error: kNN point count must be between 3 and 100!" << endl;
+                    help = true;
+                }
             } else if (strcmp("--crease", argv[i]) == 0 || strcmp("-c", argv[i]) == 0) {
                 if (++i >= argc) {
                     cerr << "Missing crease angle argument!" << endl;
                     return -1;
                 }
                 crease_angle = str_to_float(argv[i]);
+                if (crease_angle < -1 || crease_angle > 180) {
+                    cerr << "Error: Crease angle must be between -1 (disabled) and 180 degrees!" << endl;
+                    help = true;
+                }
             } else if (strcmp("--rosy", argv[i]) == 0 || strcmp("-r", argv[i]) == 0) {
                 if (++i >= argc) {
                     cerr << "Missing rotation symmetry type!" << endl;
                     return -1;
                 }
                 rosy = str_to_int32_t(argv[i]);
+                if (rosy != 2 && rosy != 4 && rosy != 6) {
+                    cerr << "Error: Rotation symmetry type must be 2, 4, or 6!" << endl;
+                    help = true;
+                }
             } else if (strcmp("--posy", argv[i]) == 0 || strcmp("-p", argv[i]) == 0) {
                 if (++i >= argc) {
                     cerr << "Missing position symmetry type!" << endl;
@@ -84,30 +104,50 @@ int main(int argc, char **argv) {
                 posy = str_to_int32_t(argv[i]);
                 if (posy == 6)
                     posy = 3;
+                if (posy != 3 && posy != 4) {
+                    cerr << "Error: Position symmetry type must be 4 or 6!" << endl;
+                    help = true;
+                }
             } else if (strcmp("--scale", argv[i]) == 0 || strcmp("-s", argv[i]) == 0) {
                 if (++i >= argc) {
                     cerr << "Missing scale argument!" << endl;
                     return -1;
                 }
                 scale = str_to_float(argv[i]);
+                if (scale <= 0) {
+                    cerr << "Error: Scale must be a positive value!" << endl;
+                    help = true;
+                }
             } else if (strcmp("--faces", argv[i]) == 0 || strcmp("-f", argv[i]) == 0) {
                 if (++i >= argc) {
                     cerr << "Missing face count argument!" << endl;
                     return -1;
                 }
                 face_count = str_to_int32_t(argv[i]);
+                if (face_count <= 0) {
+                    cerr << "Error: Face count must be a positive integer!" << endl;
+                    help = true;
+                }
             } else if (strcmp("--vertices", argv[i]) == 0 || strcmp("-v", argv[i]) == 0) {
                 if (++i >= argc) {
                     cerr << "Missing vertex count argument!" << endl;
                     return -1;
                 }
                 vertex_count = str_to_int32_t(argv[i]);
+                if (vertex_count <= 0) {
+                    cerr << "Error: Vertex count must be a positive integer!" << endl;
+                    help = true;
+                }
             } else if (strcmp("--output", argv[i]) == 0 || strcmp("-o", argv[i]) == 0) {
                 if (++i >= argc) {
                     cerr << "Missing batch mode output file argument!" << endl;
                     return -1;
                 }
                 batchOutput = argv[i];
+                if (batchOutput.empty()) {
+                    cerr << "Error: Output file path cannot be empty!" << endl;
+                    help = true;
+                }
             } else if (strcmp("--dominant", argv[i]) == 0 || strcmp("-D", argv[i]) == 0) {
                 dominant = true;
             } else if (strcmp("--compat", argv[i]) == 0 || strcmp("-C", argv[i]) == 0) {
