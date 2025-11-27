@@ -101,67 +101,77 @@ extract_graph(const MultiResolutionHierarchy &mRes, bool extrinsic, int rosy, in
         std::atomic<uint32_t> nConflicts(0), nItem(0);
         std::vector<uint16_t> nCollapses(mRes.size(), 0);
         auto collapse_edges = [&](const tbb::blocked_range<uint32_t> &range) {
-            std::set<uint32_t> temp;
+        std::set<uint32_t> temp;
 
-            for (uint32_t i = range.begin(); i != range.end(); ++i) {
-                const WeightedEdge &we = collapse_edge_vec[nItem++];
-                Edge edge = we.first;
+        for (uint32_t i = range.begin(); i != range.end(); ++i) {
+            const WeightedEdge &we = collapse_edge_vec[nItem++];
+            Edge edge = we.first;
 
-                /* Lock both sets and determine the current representative ID */
-                bool ignore_edge = false;
-                do {
-                    if (edge.first > edge.second)
-                        std::swap(edge.first, edge.second);
-                    if (!dset.try_lock(edge.first))
-                        continue;
-                    if (!dset.try_lock(edge.second)) {
-                        dset.unlock(edge.first);
-                        if (edge.second == edge.first) {
-                            ignore_edge = true;
-                            break;
-                        }
-                        continue;
-                    }
-                    break;
-                } while(true);
-
-                if (ignore_edge)
+            /* Lock both sets and determine the current representative ID */
+            bool ignore_edge = false;
+            do {
+                if (edge.first > edge.second)
+                    std::swap(edge.first, edge.second);
+                if (!dset.try_lock(edge.first))
                     continue;
-
-                bool contained = false;
-                for (auto neighbor : adj_new[edge.first]) {
-                    if (dset.find(neighbor.id) == edge.second) {
-                        contained = true;
+                if (!dset.try_lock(edge.second)) {
+                    dset.unlock(edge.first);
+                    if (edge.second == edge.first) {
+                        ignore_edge = true;
                         break;
                     }
-                }
-
-                if (contained) {
-                    dset.unlock(edge.first);
-                    dset.unlock(edge.second);
-                    nConflicts++;
                     continue;
                 }
+                break;
+            } while(true);
 
-                temp.clear();
-                for (auto neighbor : adj_new[edge.first])
-                    temp.insert(dset.find(neighbor.id));
-                for (auto neighbor : adj_new[edge.second])
-                    temp.insert(dset.find(neighbor.id));
+            if (ignore_edge)
+                continue;
 
-                uint32_t target_idx = dset.unite_index_locked(edge.first, edge.second);
-                adj_new[edge.first].clear();
-                adj_new[edge.second].clear();
-                adj_new[target_idx].reserve(temp.size());
-                for (auto j : temp)
-                    adj_new[target_idx].push_back(j);
-                nCollapses[target_idx] = nCollapses[edge.first] + nCollapses[edge.second] + 1;
-                adj_new[edge.first].shrink_to_fit();
-                adj_new[edge.second].shrink_to_fit();
-
-                dset.unite_unlock(edge.first, edge.second);
+            // 校验顶点是否已经被合并
+            uint32_t root_first = dset.find(edge.first);
+            uint32_t root_second = dset.find(edge.second);
+            if (root_first == root_second) {
+                dset.unlock(edge.first);
+                dset.unlock(edge.second);
+                nConflicts++;
+                continue;
             }
-        };
+
+            bool contained = false;
+            for (auto neighbor : adj_new[root_first]) {
+                if (dset.find(neighbor.id) == root_second) {
+                    contained = true;
+                    break;
+                }
+            }
+
+            if (contained) {
+                dset.unlock(edge.first);
+                dset.unlock(edge.second);
+                nConflicts++;
+                continue;
+            }
+
+            temp.clear();
+            for (auto neighbor : adj_new[root_first])
+                temp.insert(dset.find(neighbor.id));
+            for (auto neighbor : adj_new[root_second])
+                temp.insert(dset.find(neighbor.id));
+
+            uint32_t target_idx = dset.unite_index_locked(edge.first, edge.second);
+            adj_new[edge.first].clear();
+            adj_new[edge.second].clear();
+            adj_new[target_idx].reserve(temp.size());
+            for (auto j : temp)
+                adj_new[target_idx].push_back(j);
+            nCollapses[target_idx] = nCollapses[edge.first] + nCollapses[edge.second] + 1;
+            adj_new[edge.first].shrink_to_fit();
+            adj_new[edge.second].shrink_to_fit();
+
+            dset.unite_unlock(edge.first, edge.second);
+        }
+    };
 
         size_t nEdges = adj[mRes.size()]-adj[0];
         cout << "Step 1: Classifying " << nEdges << " edges " << (deterministic ? "in parallel " : "") << ".. ";
@@ -191,6 +201,23 @@ extract_graph(const MultiResolutionHierarchy &mRes, bool extrinsic, int rosy, in
         else
             collapse_edges(range2);
         cout << "done. (ignored " << nConflicts << " conflicting edges, took " << timeString(timer.reset()) << ")" << endl;
+
+        // 中间结果校验：确保所有顶点映射的一致性
+        for (uint32_t i=0; i<adj_new.size(); ++i) {
+            if (adj_new[i].empty())
+                continue;
+            // 确保顶点的邻居列表中没有自身
+            adj_new[i].erase(std::remove_if(adj_new[i].begin(), adj_new[i].end(), [i](const TaggedLink &l) { return l.id == i; }), adj_new[i].end());
+            // 确保邻居列表中没有重复项
+            std::set<uint32_t> unique_neighbors;
+            for (auto &neighbor : adj_new[i]) {
+                unique_neighbors.insert(neighbor.id);
+            }
+            adj_new[i].clear();
+            for (auto j : unique_neighbors) {
+                adj_new[i].push_back(TaggedLink(j));
+            }
+        }
 
         cout << "Step 3: Assigning vertices .. ";
         cout.flush();
